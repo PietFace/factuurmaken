@@ -1,0 +1,9 @@
+config.json
+met_logo/
+omgezet/
+__pycache__/
+*.pyc
+*.nieuw
+dist/
+build/
+*.spec
