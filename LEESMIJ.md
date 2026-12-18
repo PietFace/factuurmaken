@@ -33,23 +33,15 @@ Vul de klant, het factuurnummer en de datum in. Per regel vul je de omschrijving
 
 Dubbelklik op `start.bat`. Dat werkt ook als je het programma later wilt openen.
 
-## Instellingen (config.json)
+## Instellingen
 
-Open via de knop **Instellingen**. Belangrijkste velden:
+Klik op **Instellingen** om het venster te openen. Daar vul je de bedrijfsgegevens, het factuurnummer en de betaaltermijn in, en klik op **Opslaan**.
 
-| Veld | Betekenis |
-|---|---|
-| `briefpapier` | Bestand met het briefpapier voor eigen facturen (standaard `briefpapier.pdf`). Leeg laten = geen briefpapier, dan tekent het programma zelf logo en bedrijfsgegevens. |
-| `logo_x_mm` / `logo_top_mm` | Positie van het logo vanaf linksboven, in mm (A4). Geldt voor Intramed-facturen, en voor eigen facturen zonder briefpapier. |
-| `logo_breedte_mm` | Breedte van het logo in mm |
-| `dek_af_mm` | Optioneel: `[x, y, breedte, hoogte]` in mm. Dekt een bestaand logo of kop in de Intramed-factuur wit af. Laat `null` als dat niet nodig is. |
-| `bedrijf` | Naam, adres, KvK, BTW-nummer en IBAN, voor op de eigen facturen |
-| `factuurnummer_prefix` / `volgend_nummer` | Nummering van nieuwe facturen, bijv. prefix `2026-` en volgend nummer `1` |
-| `betaaltermijn_dagen` | Standaard 14 |
+- **Factuurnummer:** vul een voorvoegsel in (bijv. `FR24-`) en het volgende nummer (bijv. `1`). Dan krijg je FR24-1, FR24-2, enzovoort. Elk nummer moet uniek zijn en mag niet overgeslagen worden.
+- **Intramed-logo:** de positie en breedte van het logo op Intramed-facturen, in mm.
+- **Briefpapier:** de bestandsnaam van het briefpapier (standaard `briefpapier.pdf`).
 
-Het logo op Intramed-facturen staat op een vaste plek. Stel `logo_x_mm`, `logo_top_mm` en eventueel `dek_af_mm` één keer in op basis van één echte Intramed-factuur. Daarna gaat het automatisch.
-
-Wijzigingen in config.json worden bij elke actie opnieuw ingelezen. Je hoeft het programma dus niet opnieuw te starten.
+Wijzigingen worden direct opgeslagen en bij de volgende factuur gebruikt.
 
 Let op: als een Intramed-factuur gedraaid is (`/Rotate`), geeft het programma een waarschuwing. Het logo kan dan op de verkeerde plek staan. Controleer die factuur handmatig.
 

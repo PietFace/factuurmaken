@@ -589,12 +589,82 @@ class App(tk.Tk):
         NieuweFactuur(self)
 
     def instellingen(self):
-        laad_config()  # maakt config.json aan als die ontbreekt
-        if sys.platform == "win32":
-            subprocess.Popen(["notepad", str(CONFIG_PAD)])
-        else:
-            subprocess.Popen(["xdg-open", str(CONFIG_PAD)])
+        InstellingenVenster(self)
 
+
+class InstellingenVenster(tk.Toplevel):
+    BEDRIJF_VELDEN = [("Naam", "naam"), ("Adres", "adres"), ("Postcode en plaats", "postcode_plaats"),
+                      ("Telefoon", "telefoon"), ("E-mail", "email"), ("KvK-nummer", "kvk"),
+                      ("BTW-nummer", "btw"), ("IBAN", "iban")]
+    OVERIGE_VELDEN = [("Factuurnummer-voorvoegsel (bijv. FR24-)", "factuurnummer_prefix"),
+                      ("Volgend factuurnummer (getal, bijv. 1)", "volgend_nummer"),
+                      ("Betaaltermijn in dagen", "betaaltermijn_dagen"),
+                      ("Briefpapier (bestandsnaam)", "briefpapier"),
+                      ("Intramed-logo: afstand links (mm)", "logo_x_mm"),
+                      ("Intramed-logo: afstand boven (mm)", "logo_top_mm"),
+                      ("Intramed-logo: breedte (mm)", "logo_breedte_mm")]
+    GEHELE_GETALLEN = ("volgend_nummer", "betaaltermijn_dagen")
+    MM_GETALLEN = ("logo_x_mm", "logo_top_mm", "logo_breedte_mm")
+
+    def __init__(self, master):
+        super().__init__(master)
+        self.title("Instellingen - Factuurtool")
+        self.configure(bg=KLEUR["mist"])
+        self.resizable(False, False)
+        cfg = laad_config()
+
+        tekstlabel(self, "Instellingen", 16, "bold", "ink", "mist").pack(anchor="w", padx=24, pady=(20, 8))
+        kaart = tk.Frame(self, bg=KLEUR["wit"], highlightthickness=1, highlightbackground=KLEUR["lijn"])
+        kaart.pack(padx=24, pady=(0, 24))
+        inhoud = tk.Frame(kaart, bg=KLEUR["wit"])
+        inhoud.pack(padx=24, pady=24)
+
+        self.velden = {}
+        rij = 0
+        tekstlabel(inhoud, "Bedrijfsgegevens", 11, "bold", "ink").grid(row=rij, column=0, columnspan=2, sticky="w", pady=(0, 6))
+        rij += 1
+        for label, sleutel in self.BEDRIJF_VELDEN:
+            tekstlabel(inhoud, label).grid(row=rij, column=0, sticky="w", pady=3, padx=(0, 12))
+            e = invoerveld(inhoud, 44)
+            e.insert(0, str(cfg["bedrijf"].get(sleutel, "")))
+            e.grid(row=rij, column=1, sticky="w", pady=3)
+            self.velden[("bedrijf", sleutel)] = e
+            rij += 1
+
+        tekstlabel(inhoud, "Facturen en logo", 11, "bold", "ink").grid(row=rij, column=0, columnspan=2, sticky="w", pady=(18, 6))
+        rij += 1
+        for label, sleutel in self.OVERIGE_VELDEN:
+            tekstlabel(inhoud, label).grid(row=rij, column=0, sticky="w", pady=3, padx=(0, 12))
+            e = invoerveld(inhoud, 44)
+            e.insert(0, str(cfg.get(sleutel, "")))
+            e.grid(row=rij, column=1, sticky="w", pady=3)
+            self.velden[("", sleutel)] = e
+            rij += 1
+
+        knop(inhoud, "Opslaan", self.opslaan, True).grid(row=rij, column=0, columnspan=2, sticky="we", pady=(22, 0))
+
+    def opslaan(self):
+        cfg = laad_config()
+        try:
+            for (groep, sleutel), e in self.velden.items():
+                tekst = e.get().strip()
+                if sleutel in self.GEHELE_GETALLEN:
+                    waarde = int(tekst)
+                elif sleutel in self.MM_GETALLEN:
+                    waarde = _getal(tekst)
+                else:
+                    waarde = tekst
+                if groep:
+                    cfg[groep][sleutel] = waarde
+                else:
+                    cfg[sleutel] = waarde
+        except ValueError:
+            messagebox.showerror("Fout", "Volgend factuurnummer en betaaltermijn moeten hele getallen zijn. "
+                                         "De logo-maten moeten getallen in mm zijn.", parent=self)
+            return
+        sla_config_op(cfg)
+        messagebox.showinfo("Opgeslagen", "De instellingen zijn opgeslagen.", parent=self)
+        self.destroy()
 
 
 class NieuweFactuur(tk.Toplevel):
