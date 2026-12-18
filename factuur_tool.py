@@ -47,9 +47,6 @@ STANDAARD_CONFIG = {
         "btw": "",
         "iban": "",
     },
-    "standaard_btw_pct": 0,
-    # Tekst die op een factuur zonder btw komt. Laat dit controleren door jullie accountant.
-    "btw_vrijstelling_tekst": "Vrijgesteld van btw (artikel 11 Wet OB).",
     "factuurnummer_prefix": "",
     "volgend_nummer": 1,
     "betaaltermijn_dagen": 14,
@@ -139,130 +136,18 @@ def voorzie_van_logo(bron, doel, cfg):
     return waarschuwingen
 
 
-# ---------------------------------------------------------------- nieuwe factuur maken
-
-def maak_factuur(doel, cfg, klant, regels, nummer, factuurdatum):
-    """
-    klant: dict met naam, adres, postcode_plaats
-    regels: lijst van (omschrijving, aantal, prijs_per_stuk, btw_percentage)
-    """
-    b = cfg["bedrijf"]
-    vervaldatum = factuurdatum.date() + timedelta(days=cfg["betaaltermijn_dagen"])
-    w, h = A4
-    buf = io.BytesIO()
-    c = canvas.Canvas(buf, pagesize=A4)
-
-    # Met briefpapier: logo en kop komen van het briefpapier, dus die tekenen we niet.
-    bp = briefpapier_pad(cfg)
-    if not bp:
-        logo = ImageReader(str(logo_pad(cfg)))
-        iw, ih = logo.getSize()
-        logo_w = cfg["logo_breedte_mm"] * mm
-        logo_h = logo_w * ih / iw
-        c.drawImage(logo, cfg["logo_x_mm"] * mm, h - cfg["logo_top_mm"] * mm - logo_h,
-                    width=logo_w, height=logo_h, mask="auto")
-        c.setFont("Helvetica", 9)
-        y = h - 15 * mm
-        for regel in [b.get("naam"), b.get("adres"), b.get("postcode_plaats"), b.get("telefoon"), b.get("email")]:
-            if regel:
-                c.drawRightString(w - 20 * mm, y, regel)
-                y -= 4 * mm
-
-    # Klant
-    c.setFont("Helvetica", 10)
-    y = h - 60 * mm
-    for regel in [klant.get("naam", ""), klant.get("adres", ""), klant.get("postcode_plaats", "")]:
-        if regel:
-            c.drawString(20 * mm, y, regel)
-            y -= 5 * mm
-
-    # Titel en factuurgegevens
-    c.setFont("Helvetica-Bold", 16)
-    c.drawString(20 * mm, h - 95 * mm, "Factuur")
-    c.setFont("Helvetica", 10)
-    c.drawString(120 * mm, h - 95 * mm, "Factuurnummer:")
-    c.drawRightString(w - 20 * mm, h - 95 * mm, nummer)
-    c.drawString(120 * mm, h - 101 * mm, "Factuurdatum:")
-    c.drawRightString(w - 20 * mm, h - 101 * mm, factuurdatum.strftime("%d-%m-%Y"))
-    c.drawString(120 * mm, h - 107 * mm, "Vervaldatum:")
-    c.drawRightString(w - 20 * mm, h - 107 * mm, vervaldatum.strftime("%d-%m-%Y"))
-
-    # Tabel
-    y = h - 120 * mm
-    c.setFont("Helvetica-Bold", 9)
-    c.drawString(20 * mm, y, "Omschrijving")
-    c.drawRightString(125 * mm, y, "Aantal")
-    c.drawRightString(150 * mm, y, "Prijs")
-    c.drawRightString(170 * mm, y, "BTW")
-    c.drawRightString(w - 20 * mm, y, "Totaal")
-    c.line(20 * mm, y - 2 * mm, w - 20 * mm, y - 2 * mm)
-
-    c.setFont("Helvetica", 9)
-    totaal_excl = 0.0
-    btw_per_tarief = {}
-    y -= 8 * mm
-    for omschrijving, aantal, prijs, btw_pct in regels:
-        regeltotaal = round(aantal * prijs, 2)
-        btw_bedrag = round(regeltotaal * btw_pct / 100, 2)
-        totaal_excl += regeltotaal
-        btw_per_tarief[btw_pct] = btw_per_tarief.get(btw_pct, 0) + btw_bedrag
-        c.drawString(20 * mm, y, omschrijving[:70])
-        c.drawRightString(125 * mm, y, f"{aantal:g}".replace(".", ","))
-        c.drawRightString(150 * mm, y, euro(prijs))
-        c.drawRightString(170 * mm, y, f"{btw_pct:g}%".replace(".", ","))
-        c.drawRightString(w - 20 * mm, y, euro(regeltotaal))
-        y -= 6 * mm
-
-    # Totalen: alleen BTW-tarieven boven 0% worden als BTW-regel getoond
-    belast = [(pct, round(btw_per_tarief[pct], 2)) for pct in sorted(btw_per_tarief) if pct]
-    totaal_btw = round(sum(bedrag for _, bedrag in belast), 2)
-
-    y -= 4 * mm
-    c.line(120 * mm, y + 3 * mm, w - 20 * mm, y + 3 * mm)
-    c.drawString(120 * mm, y, "Totaal excl. BTW")
-    c.drawRightString(w - 20 * mm, y, euro(totaal_excl))
-    for pct, bedrag in belast:
-        y -= 6 * mm
-        c.drawString(120 * mm, y, f"BTW {pct:g}%".replace(".", ","))
-        c.drawRightString(w - 20 * mm, y, euro(bedrag))
-    y -= 6 * mm
-    c.setFont("Helvetica-Bold", 10)
-    c.drawString(120 * mm, y, "Totaal te betalen")
-    c.drawRightString(w - 20 * mm, y, euro(round(totaal_excl + totaal_btw, 2)))
-
-    # Voettekst
-    c.setFont("Helvetica", 8)
-    voet = []
-    if not belast:
-        voet.append(cfg["btw_vrijstelling_tekst"])
-    if b.get("iban"):
-        voet.append(f"IBAN: {b['iban']}")
-    if b.get("kvk"):
-        voet.append(f"KvK: {b['kvk']}")
-    if b.get("btw"):
-        voet.append(f"BTW-nummer: {b['btw']}")
-    voet.append(f"Betaal vóór {vervaldatum.strftime('%d-%m-%Y')} onder vermelding van {nummer}.")
-    yv = 30 * mm
-    for regel in voet:
-        c.drawString(20 * mm, yv, regel)
-        yv -= 4 * mm
-    c.save()
-    buf.seek(0)
-    inhoud = PdfReader(buf).pages[0]
-    if bp:
-        achtergrond = PdfReader(str(bp)).pages[0]
-        achtergrond.merge_page(inhoud)
-        inhoud = achtergrond
-    schrijver = PdfWriter()
-    schrijver.add_page(inhoud)
-    with open(doel, "wb") as f:
-        schrijver.write(f)
-
-
 # ---------------------------------------------------------------- Intramed-PDF uitlezen en omzetten
 
 BEDRAG = r"-?\d{1,3}(?:\.\d{3})*,\d{2}"
 REGEL_PATROON = re.compile(rf"^(?P<omschr>.+?)\s+(?P<aantal>\d+)\s+(?P<stuk>{BEDRAG})\s+(?P<btw>{BEDRAG})\s+(?P<totaal>{BEDRAG})$")
+
+
+def _getal(tekst):
+    """Leest een bedrag of getal met komma of punt. Lege invoer telt als 0."""
+    tekst = tekst.strip().replace("€", "").replace(" ", "")
+    if not tekst:
+        return 0.0
+    return float(tekst.replace(".", "").replace(",", ".")) if "," in tekst else float(tekst)
 
 
 def _bedrag(tekst):
@@ -346,19 +231,16 @@ def lees_intramed(pad):
     else:
         if abs(sum(r[4] for r in regels) - totaal) > 0.01:
             waarschuwingen.append("som van de regels klopt niet met het totaalbedrag.")
-        for omschr, aantal, stuk, btw_regel, _ in regels:
-            if abs(btw_regel - round(stuk * 0.21, 2)) > 0.02:
-                waarschuwingen.append(
-                    f"btw bij '{omschr}' ({btw_regel:.2f}) is niet 21% van de stuksprijs ({stuk:.2f}). "
-                    "Dit is als Intramed het aanlevert overgenomen. Laat de btw controleren.")
-                break
 
     return {"klant": klant, "datum": datum, "nummer": nummer, "regels": regels,
             "totaal": totaal, "btw": btw, "waarschuwingen": waarschuwingen}
 
 
-def maak_factuur_intramed(doel, cfg, g):
-    """Maakt een factuur op het standaardbriefpapier met de bedragen uit de Intramed-factuur."""
+def maak_factuur(doel, cfg, g):
+    """
+    Maakt een factuur op het standaardbriefpapier. g bevat klant, datum, nummer, regels
+    (omschrijving, aantal, stuksprijs, btw-bedrag, totaal) en de totalen. Bedragen worden letterlijk overgenomen.
+    """
     b = cfg["bedrijf"]
     factuurdatum = g["datum"]
     vervaldatum = factuurdatum.date() + timedelta(days=cfg["betaaltermijn_dagen"])
@@ -606,7 +488,7 @@ class App(tk.Tk):
             naam = Path(pad).name
             try:
                 g = lees_intramed(pad)
-                maak_factuur_intramed(uitvoer / f"Factuur_{g['nummer'] or Path(pad).stem}.pdf", cfg, g)
+                maak_factuur(uitvoer / f"Factuur_{g['nummer'] or Path(pad).stem}.pdf", cfg, g)
                 waarschuwingen += [f"{naam}: {w}" for w in g["waarschuwingen"]]
                 klaar += 1
             except Exception as e:  # noqa: BLE001
@@ -668,13 +550,13 @@ class NieuweFactuur(tk.Toplevel):
         self.datum.insert(0, datetime.now().strftime("%d-%m-%Y"))
         self.datum.grid(row=3, column=3, sticky="w", pady=4)
 
-        for j, tekst in enumerate(["Omschrijving", "Aantal", "Prijs (€)", "BTW %"]):
+        for j, tekst in enumerate(["Omschrijving", "Aantal", "Stuksprijs (€)", "BTW (€)"]):
             tekstlabel(inhoud, tekst, 9, "bold", "ink").grid(row=4, column=j, sticky="w", pady=(18, 4), padx=(0, 8))
         self.regels = []
         for i in range(self.AANTAL_REGELS):
-            rij = [invoerveld(inhoud, 34), invoerveld(inhoud, 6), invoerveld(inhoud, 10), invoerveld(inhoud, 6)]
+            rij = [invoerveld(inhoud, 34), invoerveld(inhoud, 6), invoerveld(inhoud, 10), invoerveld(inhoud, 10)]
             rij[1].insert(0, "1")
-            rij[3].insert(0, str(cfg["standaard_btw_pct"]))
+            rij[3].insert(0, "0,00")
             for j, w in enumerate(rij):
                 w.grid(row=5 + i, column=j, sticky="w", pady=3, padx=(0, 8))
             self.regels.append(rij)
@@ -697,17 +579,15 @@ class NieuweFactuur(tk.Toplevel):
             return
 
         regels = []
-        for omschr, aantal, prijs, btw in self.regels:
+        for omschr, aantal, stuk, btw_bedrag in self.regels:
             if not omschr.get().strip():
                 continue
             try:
-                regels.append((omschr.get().strip(),
-                               float(aantal.get().replace(",", ".")),
-                               float(prijs.get().replace(",", ".")),
-                               float(btw.get().replace(",", "."))))
+                a_, s_, b_ = _getal(aantal.get()), _getal(stuk.get()), _getal(btw_bedrag.get())
             except ValueError:
-                messagebox.showerror("Fout", f"Controleer aantal, prijs en BTW bij '{omschr.get()}'.", parent=self)
+                messagebox.showerror("Fout", f"Controleer aantal, stuksprijs en btw bij '{omschr.get()}'.", parent=self)
                 return
+            regels.append((omschr.get().strip(), a_, s_, b_, round(a_ * s_ + b_, 2)))
         if not regels:
             messagebox.showerror("Fout", "Vul minstens één regel in.", parent=self)
             return
@@ -721,8 +601,16 @@ class NieuweFactuur(tk.Toplevel):
                                             filetypes=[("PDF", "*.pdf")])
         if not doel:
             return
+        g = {
+            "klant": klant,
+            "datum": factuurdatum,
+            "nummer": nummer,
+            "regels": regels,
+            "btw": round(sum(r[3] for r in regels), 2),
+            "totaal": round(sum(r[4] for r in regels), 2),
+        }
         try:
-            maak_factuur(doel, cfg, klant, regels, nummer, factuurdatum)
+            maak_factuur(doel, cfg, g)
         except Exception as e:  # noqa: BLE001
             messagebox.showerror("Fout", f"Factuur kon niet worden gemaakt:\n{e}", parent=self)
             return

@@ -20,10 +20,14 @@ py -m pip install -r requirements.txt
 
 Klik op **Intramed-PDF omzetten naar factuur** en kies één of meer Intramed-PDF's (met tekst, niet een foto). Het programma leest klant, datum, factuurnummer, regels en totalen uit. Het maakt een nieuwe factuur op het briefpapier, in de map `omgezet` naast het bestand.
 
-- De bedragen worden overgenomen zoals Intramed ze heeft. Het programma rekent btw niet opnieuw uit.
-- Als de btw van een regel niet 21% van de stuksprijs is, of als de regels niet optellen tot het totaal, staat dat als waarschuwing in het resultaat. Controleer die facturen met jullie accountant.
+- De tekst en de bedragen worden letterlijk overgenomen uit de PDF. Het programma rekent niets opnieuw uit.
+- Als de regels niet optellen tot het totaal, staat dat als waarschuwing in het resultaat.
 
 Een foto van een uitdraai werkt niet. Exporteer de factuur uit Intramed als PDF, bijvoorbeeld via Afdrukken met "Microsoft Print to PDF".
+
+## Nieuwe factuur maken
+
+Vul de klant, het factuurnummer en de datum in. Per regel vul je de omschrijving, het aantal, de stuksprijs en het btw-bedrag in (in euro). Het totaal per regel is aantal × stuksprijs + btw. Het programma telt alles op.
 
 ## Starten
 
@@ -40,8 +44,6 @@ Open via de knop **Instellingen**. Belangrijkste velden:
 | `logo_breedte_mm` | Breedte van het logo in mm |
 | `dek_af_mm` | Optioneel: `[x, y, breedte, hoogte]` in mm. Dekt een bestaand logo of kop in de Intramed-factuur wit af. Laat `null` als dat niet nodig is. |
 | `bedrijf` | Naam, adres, KvK, BTW-nummer en IBAN, voor op de eigen facturen |
-| `standaard_btw_pct` | Standaard BTW-percentage per regel. Staat op 0 omdat fysiotherapie vrijgesteld is. Controleer dit met jullie accountant. |
-| `btw_vrijstelling_tekst` | Tekst die op facturen zonder BTW komt. Controleer de wettelijke formulering met jullie accountant. |
 | `factuurnummer_prefix` / `volgend_nummer` | Nummering van nieuwe facturen, bijv. prefix `2026-` en volgend nummer `1` |
 | `betaaltermijn_dagen` | Standaard 14 |
 
