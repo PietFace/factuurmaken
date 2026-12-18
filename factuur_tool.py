@@ -306,7 +306,7 @@ def maak_factuur(doel, cfg, g):
     c.drawString(120 * mm, y, "Totaal te betalen")
     c.drawRightString(w - 20 * mm, y, euro(g["totaal"]))
 
-    c.setFont("Helvetica", 8)
+    c.setFont("Helvetica", 10)
     voet = []
     if b.get("iban"):
         voet.append(f"IBAN: {b['iban']}")
@@ -315,10 +315,10 @@ def maak_factuur(doel, cfg, g):
     if b.get("btw"):
         voet.append(f"BTW-nummer: {b['btw']}")
     voet.append(f"Betaal vóór {vervaldatum.strftime('%d-%m-%Y')} onder vermelding van {g['nummer']}.")
-    yv = 30 * mm
+    yv = 46 * mm  # boven de scheidingslijn van het briefpapier (op 21 mm)
     for regel in voet:
         c.drawString(20 * mm, yv, regel)
-        yv -= 4 * mm
+        yv -= 6 * mm
     c.save()
     buf.seek(0)
     inhoud = PdfReader(buf).pages[0]
