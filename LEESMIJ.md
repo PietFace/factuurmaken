@@ -27,7 +27,7 @@ Een foto van een uitdraai werkt niet. Exporteer de factuur uit Intramed als PDF,
 
 ## Nieuwe factuur maken
 
-Vul de klant, het factuurnummer en de datum in. Per regel vul je de omschrijving, het aantal, de stuksprijs en het btw-bedrag in (in euro). Het totaal per regel is aantal × stuksprijs + btw. Het programma telt alles op.
+Vul de klant, het factuurnummer en de datum in. Per regel vul je de omschrijving, het aantal en de stuksprijs in. Bij btw vul je óf een percentage in (bijv. `21%`, dan rekent het programma de btw uit over aantal × stuksprijs), óf een bedrag in euro (bijv. `5,25`). Het totaal per regel is aantal × stuksprijs + btw. Het programma telt alles op.
 
 ## Starten
 

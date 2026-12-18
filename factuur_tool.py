@@ -149,6 +149,20 @@ def _getal(tekst):
     return float(tekst.replace(".", "").replace(",", ".")) if "," in tekst else float(tekst)
 
 
+def _btw_bedrag(tekst, basisbedrag):
+    """
+    Geeft het btw-bedrag. "21%" rekent het uit over basisbedrag (aantal x stuksprijs).
+    Een gewoon getal, zoals "5,25", is een vast bedrag in euro.
+    """
+    from decimal import ROUND_HALF_UP, Decimal
+    tekst = tekst.strip()
+    if tekst.endswith("%"):
+        ruw = Decimal(str(basisbedrag)) * Decimal(str(_getal(tekst[:-1]))) / Decimal(100)
+    else:
+        ruw = Decimal(str(_getal(tekst)))
+    return float(ruw.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+
+
 def _bedrag(tekst):
     return float(tekst.replace(".", "").replace(",", "."))
 
@@ -616,13 +630,13 @@ class NieuweFactuur(tk.Toplevel):
         self.datum.insert(0, datetime.now().strftime("%d-%m-%Y"))
         self.datum.grid(row=3, column=3, sticky="w", pady=4)
 
-        for j, tekst in enumerate(["Omschrijving", "Aantal", "Stuksprijs (€)", "BTW (€)"]):
+        for j, tekst in enumerate(["Omschrijving", "Aantal", "Stuksprijs (€)", "BTW (€ of %)"]):
             tekstlabel(inhoud, tekst, 9, "bold", "ink").grid(row=4, column=j, sticky="w", pady=(18, 4), padx=(0, 8))
         self.regels = []
         for i in range(self.AANTAL_REGELS):
             rij = [invoerveld(inhoud, 34), invoerveld(inhoud, 6), invoerveld(inhoud, 10), invoerveld(inhoud, 10)]
             rij[1].insert(0, "1")
-            rij[3].insert(0, "0,00")
+            rij[3].insert(0, "0,00")  # of bijvoorbeeld 21%
             for j, w in enumerate(rij):
                 w.grid(row=5 + i, column=j, sticky="w", pady=3, padx=(0, 8))
             self.regels.append(rij)
@@ -649,7 +663,8 @@ class NieuweFactuur(tk.Toplevel):
             if not omschr.get().strip():
                 continue
             try:
-                a_, s_, b_ = _getal(aantal.get()), _getal(stuk.get()), _getal(btw_bedrag.get())
+                a_, s_ = _getal(aantal.get()), _getal(stuk.get())
+                b_ = _btw_bedrag(btw_bedrag.get(), round(a_ * s_, 2))
             except ValueError:
                 messagebox.showerror("Fout", f"Controleer aantal, stuksprijs en btw bij '{omschr.get()}'.", parent=self)
                 return
