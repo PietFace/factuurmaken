@@ -332,6 +332,32 @@ def maak_factuur(doel, cfg, g):
         schrijver.write(f)
 
 
+# ---------------------------------------------------------------- register van eigen facturen
+
+FACTUREN_PAD = BASE / "facturen.json"
+
+
+def laad_facturen():
+    if not FACTUREN_PAD.exists():
+        return []
+    return json.loads(FACTUREN_PAD.read_text(encoding="utf-8"))
+
+
+def sla_facturen_op(lijst):
+    FACTUREN_PAD.write_text(json.dumps(lijst, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def nummer_bestaat(nummer):
+    return any(f["nummer"] == nummer for f in laad_facturen())
+
+
+def registreer_factuur(nummer, datum, klant, totaal, pad):
+    lijst = laad_facturen()
+    lijst.append({"nummer": nummer, "datum": datum, "klant": klant, "totaal": totaal,
+                  "bestand": str(pad), "status": "open", "betaald_op": None})
+    sla_facturen_op(lijst)
+
+
 # ---------------------------------------------------------------- automatische update en snelkoppeling
 
 GITHUB_API = "https://api.github.com/repos/PietFace/factuurmaken/releases/latest"
@@ -502,6 +528,7 @@ class App(tk.Tk):
         knop(kaart, "Intramed-PDF omzetten naar factuur", self.intramed_omzetten, True).pack(
             padx=24, pady=10, fill="x")
         knop(kaart, "Nieuwe factuur maken", self.nieuwe_factuur, True).pack(padx=24, pady=10, fill="x")
+        knop(kaart, "Facturen en betalingen", self.facturen_tonen, False).pack(padx=24, pady=10, fill="x")
         knop(kaart, "Instellingen", self.instellingen, False).pack(padx=24, pady=(10, 24), fill="x")
 
         tekstlabel(self, "Fysiotherapie Rozengracht24 - Harlingen", 9, "normal", "grijs", "mist").pack(
@@ -588,6 +615,9 @@ class App(tk.Tk):
     def nieuwe_factuur(self):
         NieuweFactuur(self)
 
+    def facturen_tonen(self):
+        FacturenVenster(self)
+
     def instellingen(self):
         InstellingenVenster(self)
 
@@ -665,6 +695,86 @@ class InstellingenVenster(tk.Toplevel):
         sla_config_op(cfg)
         messagebox.showinfo("Opgeslagen", "De instellingen zijn opgeslagen.", parent=self)
         self.destroy()
+
+
+class FacturenVenster(tk.Toplevel):
+    KOLOMMEN = (("nummer", "Nummer", 90), ("datum", "Datum", 90), ("klant", "Klant", 230),
+                ("bedrag", "Bedrag", 100), ("status", "Status", 130))
+
+    def __init__(self, master):
+        super().__init__(master)
+        self.title("Facturen - Factuurtool")
+        self.configure(bg=KLEUR["mist"])
+        self.geometry("760x480")
+
+        tekstlabel(self, "Facturen en betalingen", 16, "bold", "ink", "mist").pack(anchor="w", padx=20, pady=(16, 2))
+        self.samenvatting = tekstlabel(self, "", 10, "normal", "grijs", "mist")
+        self.samenvatting.pack(anchor="w", padx=20, pady=(0, 8))
+
+        kader = tk.Frame(self, bg=KLEUR["mist"])
+        kader.pack(fill="both", expand=True, padx=20)
+        self.tabel = ttk.Treeview(kader, columns=[k for k, _, _ in self.KOLOMMEN], show="headings", height=14)
+        for sleutel, kop, breedte in self.KOLOMMEN:
+            self.tabel.heading(sleutel, text=kop)
+            self.tabel.column(sleutel, width=breedte, anchor="w")
+        self.tabel.pack(side="left", fill="both", expand=True)
+        scroll = ttk.Scrollbar(kader, orient="vertical", command=self.tabel.yview)
+        scroll.pack(side="right", fill="y")
+        self.tabel.configure(yscrollcommand=scroll.set)
+
+        knoppen = tk.Frame(self, bg=KLEUR["mist"])
+        knoppen.pack(fill="x", padx=20, pady=16)
+        knop(knoppen, "Markeer als betaald", lambda: self._zet_status("betaald"), True).pack(side="left", padx=(0, 8))
+        knop(knoppen, "Markeer als open", lambda: self._zet_status("open"), False).pack(side="left", padx=(0, 8))
+        knop(knoppen, "Open PDF", self._open_pdf, False).pack(side="left")
+
+        self._vernieuw()
+
+    def _vernieuw(self):
+        self.tabel.delete(*self.tabel.get_children())
+        lijst = sorted(laad_facturen(), key=lambda f: (f["datum"][6:], f["datum"][3:5], f["datum"][:2]), reverse=True)
+        for f in lijst:
+            if f["status"] == "betaald":
+                status = f"Betaald {f['betaald_op']}"
+            else:
+                status = "Open"
+            self.tabel.insert("", "end", iid=f["nummer"],
+                              values=(f["nummer"], f["datum"], f["klant"], euro(f["totaal"]), status))
+        open_facturen = [f for f in lijst if f["status"] == "open"]
+        self.samenvatting.config(
+            text=f"Open: {len(open_facturen)} factuur/facturen, totaal {euro(sum(f['totaal'] for f in open_facturen))}"
+                 f"   |   Betaald: {len(lijst) - len(open_facturen)}")
+
+    def _geselecteerd(self):
+        sel = self.tabel.selection()
+        return sel[0] if sel else None
+
+    def _zet_status(self, status):
+        nummer = self._geselecteerd()
+        if not nummer:
+            messagebox.showinfo("Kies een factuur", "Klik eerst op een factuur in de lijst.", parent=self)
+            return
+        lijst = laad_facturen()
+        for f in lijst:
+            if f["nummer"] == nummer:
+                f["status"] = status
+                f["betaald_op"] = datetime.now().strftime("%d-%m-%Y") if status == "betaald" else None
+        sla_facturen_op(lijst)
+        self._vernieuw()
+
+    def _open_pdf(self):
+        nummer = self._geselecteerd()
+        if not nummer:
+            messagebox.showinfo("Kies een factuur", "Klik eerst op een factuur in de lijst.", parent=self)
+            return
+        pad = next((Path(f["bestand"]) for f in laad_facturen() if f["nummer"] == nummer), None)
+        if not pad or not pad.exists():
+            messagebox.showerror("Niet gevonden", "Het PDF-bestand bestaat niet meer op deze plek.", parent=self)
+            return
+        if sys.platform == "win32":
+            os.startfile(pad)
+        else:
+            subprocess.Popen(["xdg-open", str(pad)])
 
 
 class NieuweFactuur(tk.Toplevel):
@@ -747,6 +857,10 @@ class NieuweFactuur(tk.Toplevel):
         if not nummer:
             messagebox.showerror("Fout", "Vul een factuurnummer in.", parent=self)
             return
+        if nummer_bestaat(nummer):
+            messagebox.showerror("Fout", f"Factuurnummer {nummer} staat al in het overzicht. Kies een ander nummer.",
+                                 parent=self)
+            return
         standaardnaam = f"Factuur_{nummer}.pdf".replace("/", "-")
         doel = filedialog.asksaveasfilename(parent=self, defaultextension=".pdf", initialfile=standaardnaam,
                                             filetypes=[("PDF", "*.pdf")])
@@ -765,6 +879,7 @@ class NieuweFactuur(tk.Toplevel):
         except Exception as e:  # noqa: BLE001
             messagebox.showerror("Fout", f"Factuur kon niet worden gemaakt:\n{e}", parent=self)
             return
+        registreer_factuur(nummer, factuurdatum.strftime("%d-%m-%Y"), klant["naam"], g["totaal"], doel)
 
         # Teller ophogen als het het automatische nummer was (met verse config)
         auto = f"{cfg['factuurnummer_prefix']}{cfg['volgend_nummer']}"

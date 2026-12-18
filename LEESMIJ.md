@@ -45,6 +45,16 @@ Wijzigingen worden direct opgeslagen en bij de volgende factuur gebruikt.
 
 Let op: als een Intramed-factuur gedraaid is (`/Rotate`), geeft het programma een waarschuwing. Het logo kan dan op de verkeerde plek staan. Controleer die factuur handmatig.
 
+## Facturen en betalingen
+
+Elke eigen factuur die je maakt, komt in het overzicht. Klik op **Facturen en betalingen** om het te openen.
+
+- Klik op een factuur en daarna op **Markeer als betaald** of **Markeer als open**. De betaaldatum wordt dan van vandaag ingevuld.
+- **Open PDF** opent de factuur.
+- Het overzicht staat in `facturen.json` in de map van het programma. Bewaar die map daarom goed. Bij een nieuwe pc moet je dat bestand meenemen als je het overzicht wilt houden.
+- Intramed-facturen die je omzet, komen niet in dit overzicht.
+- Een factuurnummer dat al in het overzicht staat, kun je niet nog een keer gebruiken.
+
 ## Automatisch bijwerken
 
 Bij het starten kijkt het programma of er een nieuwe release op GitHub staat (https://github.com/PietFace/factuurmaken/releases). Zo ja, dan downloadt het de zip, controleert de SHA-256 en zet de bestanden neer. Klopt de controlesom niet, dan wordt er niets vervangen. Sluit het programma daarna en start het opnieuw.
