@@ -509,6 +509,80 @@ class App(tk.Tk):
                             f"Factuurtool is bijgewerkt naar versie {nieuw}.\n"
                             "Sluit het programma en start het opnieuw om de nieuwe versie te gebruiken.")
 
+    def logo_op_pdf(self):
+        cfg = laad_config()  # altijd vers, zodat wijzigingen in config.json meedoen
+        if not logo_pad(cfg).exists():
+            messagebox.showerror("Logo ontbreekt",
+                                 f"Logo niet gevonden:\n{logo_pad(cfg)}\n\nZet logo.png in de map van het programma.")
+            return
+        bestanden = filedialog.askopenfilenames(title="Kies factuur(en)", filetypes=[("PDF", "*.pdf")])
+        if not bestanden:
+            return
+        uitvoer = Path(bestanden[0]).parent / "met_logo"
+        uitvoer.mkdir(exist_ok=True)
+        fouten, waarschuwingen = [], []
+        for pad in bestanden:
+            naam = Path(pad).name
+            try:
+                for w in voorzie_van_logo(pad, uitvoer / naam, cfg):
+                    waarschuwingen.append(f"{naam}: {w}")
+            except Exception as e:  # noqa: BLE001
+                fouten.append(f"{naam}: {e}")
+
+        tekst = f"{len(bestanden)} factuur/facturen verwerkt in:\n{uitvoer}"
+        if waarschuwingen:
+            tekst += "\n\nLet op:\n" + "\n".join(waarschuwingen)
+        if fouten:
+            tekst += "\n\nNiet gelukt:\n" + "\n".join(fouten)
+            messagebox.showwarning("Niet alles gelukt", tekst)
+        elif waarschuwingen:
+            messagebox.showwarning("Klaar, met waarschuwing", tekst)
+        else:
+            messagebox.showinfo("Klaar", tekst)
+        if sys.platform == "win32" and not fouten:
+            os.startfile(uitvoer)
+
+    def intramed_omzetten(self):
+        cfg = laad_config()
+        bestanden = filedialog.askopenfilenames(title="Kies Intramed-factuur(en)", filetypes=[("PDF", "*.pdf")])
+        if not bestanden:
+            return
+        uitvoer = Path(bestanden[0]).parent / "omgezet"
+        uitvoer.mkdir(exist_ok=True)
+        fouten, waarschuwingen, klaar = [], [], 0
+        for pad in bestanden:
+            naam = Path(pad).name
+            try:
+                g = lees_intramed(pad)
+                maak_factuur(uitvoer / f"Factuur_{g['nummer'] or Path(pad).stem}.pdf", cfg, g)
+                waarschuwingen += [f"{naam}: {w}" for w in g["waarschuwingen"]]
+                klaar += 1
+            except Exception as e:  # noqa: BLE001
+                fouten.append(f"{naam}: {e}")
+        tekst = f"{klaar} factuur/facturen omgezet in:\n{uitvoer}"
+        if waarschuwingen:
+            tekst += "\n\nLet op:\n" + "\n".join(waarschuwingen)
+        if fouten:
+            tekst += "\n\nNiet gelukt:\n" + "\n".join(fouten)
+            messagebox.showwarning("Niet alles gelukt", tekst)
+        elif waarschuwingen:
+            messagebox.showwarning("Klaar, met waarschuwing", tekst)
+        else:
+            messagebox.showinfo("Klaar", tekst)
+        if sys.platform == "win32" and klaar:
+            os.startfile(uitvoer)
+
+    def nieuwe_factuur(self):
+        NieuweFactuur(self)
+
+    def instellingen(self):
+        laad_config()  # maakt config.json aan als die ontbreekt
+        if sys.platform == "win32":
+            subprocess.Popen(["notepad", str(CONFIG_PAD)])
+        else:
+            subprocess.Popen(["xdg-open", str(CONFIG_PAD)])
+
+
 
 class NieuweFactuur(tk.Toplevel):
     AANTAL_REGELS = 6
