@@ -105,7 +105,7 @@ def voorzie_van_logo(bron, doel, cfg):
     hoogte = breedte * ih / iw
 
     lezer = PdfReader(str(bron))
-    schrijver = PdfWriter()
+    schrijver = PdfWriter(clone_from=str(bron))  # pagina's moeten aan een schrijver hangen voor merge_page
     for nr, pagina in enumerate(lezer.pages, start=1):
         rotatie = int(pagina.get("/Rotate", 0)) % 360
         if rotatie:
@@ -128,8 +128,7 @@ def voorzie_van_logo(bron, doel, cfg):
         c.save()
         buf.seek(0)
 
-        pagina.merge_page(PdfReader(buf).pages[0])
-        schrijver.add_page(pagina)
+        schrijver.pages[nr - 1].merge_page(PdfReader(buf).pages[0])
 
     with open(doel, "wb") as f:
         schrijver.write(f)
@@ -310,11 +309,11 @@ def maak_factuur(doel, cfg, g):
     inhoud = PdfReader(buf).pages[0]
     bp = briefpapier_pad(cfg)
     if bp:
-        achtergrond = PdfReader(str(bp)).pages[0]
-        achtergrond.merge_page(inhoud)
-        inhoud = achtergrond
-    schrijver = PdfWriter()
-    schrijver.add_page(inhoud)
+        schrijver = PdfWriter(clone_from=str(bp))
+        schrijver.pages[0].merge_page(inhoud)
+    else:
+        schrijver = PdfWriter()
+        schrijver.add_page(inhoud)
     with open(doel, "wb") as f:
         schrijver.write(f)
 
