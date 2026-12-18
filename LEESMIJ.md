@@ -55,14 +55,17 @@ Let op: als een Intramed-factuur gedraaid is (`/Rotate`), geeft het programma ee
 
 ## Automatisch bijwerken
 
-Bij het starten kijkt het programma op GitHub (https://github.com/PietFace/factuurmaken) of er een nieuwere versie is. Zo ja, dan downloadt het die en verschijnt er een melding. Sluit het programma daarna en start het opnieuw.
+Bij het starten kijkt het programma of er een nieuwe release op GitHub staat (https://github.com/PietFace/factuurmaken/releases). Zo ja, dan downloadt het de zip, controleert de SHA-256 en zet de bestanden neer. Klopt de controlesom niet, dan wordt er niets vervangen. Sluit het programma daarna en start het opnieuw.
 
-- Het werkt alleen als je het programma start via `start.bat` (of `py factuur_tool.py`), niet via een losse `.exe`.
 - `config.json`, je facturen en je map `omgezet` worden niet overschreven.
 - Als er nieuwe Python-pakketten nodig zijn, draai dan `py -m pip install -r requirements.txt` opnieuw.
 - Zonder internet gaat het programma gewoon door met de huidige versie.
 
-Nieuwe versies publiceert de beheerder door het versienummer in `VERSIE.txt` te verhogen en de wijziging naar GitHub te pushen.
+Een nieuwe versie publiceert de beheerder door `VERSIE.txt` te verhogen en naar `main` te pushen. GitHub maakt dan automatisch de release met de zip en de controlesom.
+
+## Snelkoppeling
+
+Bij de eerste start zet het programma een snelkoppeling **Factuurtool** op het bureaublad, met het icoon. Dat gebeurt maar één keer.
 
 ## Gegevens en privacy
 

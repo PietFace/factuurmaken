@@ -1,0 +1,32 @@
+name: Release maken
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  zip:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Versie lezen
+        id: versie
+        run: echo "v=$(tr -d '[:space:]' < VERSIE.txt)" >> "$GITHUB_OUTPUT"
+      - name: Zip maken
+        run: |
+          zip -q Factuurmaken.zip factuur_tool.py requirements.txt start.bat LEESMIJ.md logo.png briefpapier.pdf icon.ico VERSIE.txt
+          sha256sum Factuurmaken.zip > Factuurmaken.zip.sha256
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.versie.outputs.v }}
+          name: Factuurtool ${{ steps.versie.outputs.v }}
+          target_commitish: ${{ github.sha }}
+          make_latest: true
+          files: |
+            Factuurmaken.zip
+            Factuurmaken.zip.sha256
+          body: Download Factuurmaken.zip, pak hem uit en volg LEESMIJ.md.

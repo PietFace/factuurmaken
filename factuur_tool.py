@@ -319,43 +319,107 @@ def maak_factuur(doel, cfg, g):
         schrijver.write(f)
 
 
-# ---------------------------------------------------------------- automatische update
+# ---------------------------------------------------------------- automatische update en snelkoppeling
 
-GITHUB_RAW = "https://raw.githubusercontent.com/PietFace/factuurmaken/main/"
+GITHUB_API = "https://api.github.com/repos/PietFace/factuurmaken/releases/latest"
 UPDATE_BESTANDEN = ["factuur_tool.py", "requirements.txt", "start.bat", "LEESMIJ.md",
-                    "logo.png", "briefpapier.pdf", "VERSIE.txt"]
+                    "logo.png", "briefpapier.pdf", "icon.ico", "VERSIE.txt"]
 VERSIE_PAD = BASE / "VERSIE.txt"
+MAP_ZONDER_VENSTER = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def _versie(tekst):
-    return tuple(int(deel) for deel in tekst.strip().split("."))
+    return tuple(int(deel) for deel in tekst.strip().lstrip("v").split("."))
+
+
+def _lees_url(url, timeout=10):
+    import urllib.request
+    verzoek = urllib.request.Request(url, headers={"User-Agent": "factuurmaken-updater"})
+    with urllib.request.urlopen(verzoek, timeout=timeout) as r:
+        return r.read()
 
 
 def zoek_update():
-    """Geeft het versienummer van een nieuwere versie op GitHub, of None. Zonder internet: None."""
-    import urllib.request
+    """
+    Kijkt naar de nieuwste release op GitHub. Geeft (versie, zip-url, sha256-url) als die nieuwer is,
+    anders None. Zonder internet of bij een fout: None, en het programma gaat gewoon door.
+    """
     try:
-        with urllib.request.urlopen(GITHUB_RAW + "VERSIE.txt", timeout=4) as r:
-            nieuw = r.read().decode("utf-8").strip()
+        release = json.loads(_lees_url(GITHUB_API))
+        nieuw = release["tag_name"].lstrip("v")
         huidig = VERSIE_PAD.read_text(encoding="utf-8").strip() if VERSIE_PAD.exists() else "0.0.0"
-        return nieuw if _versie(nieuw) > _versie(huidig) else None
-    except Exception:  # noqa: BLE001  geen internet of onleesbaar versienummer: gewoon doorgaan
+        if _versie(nieuw) <= _versie(huidig):
+            return None
+        downloads = {a["name"]: a["browser_download_url"] for a in release["assets"]}
+        return nieuw, downloads["Factuurmaken.zip"], downloads["Factuurmaken.zip.sha256"]
+    except Exception:  # noqa: BLE001
         return None
 
 
-def installeer_update():
-    """Downloadt alle bestanden eerst naar .nieuw. Pas als alles binnen is, worden ze vervangen."""
-    import urllib.request
+def installeer_update(zip_url, sha_url):
+    """
+    Downloadt de release-zip, controleert de SHA-256 en zet pas daarna de bestanden neer.
+    Klopt de controlesom niet, dan wordt er niets vervangen.
+    """
+    import hashlib
+    import shutil
+    import tempfile
+    import zipfile
+
+    zipdata = _lees_url(zip_url, timeout=120)
+    verwacht = _lees_url(sha_url).decode("utf-8").split()[0].lower()
+    if hashlib.sha256(zipdata).hexdigest() != verwacht:
+        raise ValueError("controlesom van de update klopt niet")
+
+    tmp = Path(tempfile.mkdtemp())
     try:
+        zpad = tmp / "update.zip"
+        zpad.write_bytes(zipdata)
+        with zipfile.ZipFile(zpad) as z:
+            z.extractall(tmp / "uit")
+        bron = tmp / "uit"
         for naam in UPDATE_BESTANDEN:
-            with urllib.request.urlopen(GITHUB_RAW + naam, timeout=30) as r:
-                (BASE / (naam + ".nieuw")).write_bytes(r.read())
-    except Exception:
+            if (bron / naam).exists():
+                shutil.copyfile(bron / naam, BASE / (naam + ".nieuw"))
+        for naam in ["factuur_tool.py", "VERSIE.txt"]:
+            if not (BASE / (naam + ".nieuw")).exists():
+                raise ValueError(f"{naam} ontbreekt in de update")
         for naam in UPDATE_BESTANDEN:
-            (BASE / (naam + ".nieuw")).unlink(missing_ok=True)
-        raise
-    for naam in UPDATE_BESTANDEN:
-        (BASE / (naam + ".nieuw")).replace(BASE / naam)
+            nieuw = BASE / (naam + ".nieuw")
+            if nieuw.exists():
+                nieuw.replace(BASE / naam)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def maak_snelkoppeling():
+    """Zet eenmalig een snelkoppeling met icoon op het bureaublad (alleen Windows)."""
+    if sys.platform != "win32":
+        return
+    marker = BASE / ".snelkoppeling_gemaakt"
+    if marker.exists():
+        return
+    pythonw = Path(sys.executable).with_name("pythonw.exe")
+    if not pythonw.exists():
+        pythonw = Path(sys.executable)
+    icoon = BASE / "icon.ico"
+    icoon_regel = f"$s.IconLocation = '{icoon},0'" if icoon.exists() else ""
+    script = f"""
+$bureaublad = [Environment]::GetFolderPath('Desktop')
+$s = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $bureaublad 'Factuurtool.lnk'))
+$s.TargetPath = '{pythonw}'
+$s.Arguments = '"{BASE / "factuur_tool.py"}"'
+$s.WorkingDirectory = '{BASE}'
+$s.Description = 'Factuurtool'
+{icoon_regel}
+$s.Save()
+"""
+    try:
+        subprocess.run(["powershell", "-NoProfile", "-Command", script], check=True,
+                       creationflags=MAP_ZONDER_VENSTER, timeout=60)
+        marker.write_text("ok", encoding="utf-8")
+    except Exception:  # noqa: BLE001
+        pass  # geen snelkoppeling is geen reden om het programma niet te starten
 
 
 # ---------------------------------------------------------------- GUI (huisstijl Rozengracht24)
@@ -432,89 +496,18 @@ class App(tk.Tk):
         self.after(300, self._update_bij_start)
 
     def _update_bij_start(self):
-        nieuw = zoek_update()
-        if not nieuw:
+        maak_snelkoppeling()
+        gevonden = zoek_update()
+        if not gevonden:
             return
+        nieuw, zip_url, sha_url = gevonden
         try:
-            installeer_update()
+            installeer_update(zip_url, sha_url)
         except Exception:  # noqa: BLE001
-            return  # geen update, het huidige programma blijft werken
+            return  # het huidige programma blijft werken
         messagebox.showinfo("Update",
                             f"Factuurtool is bijgewerkt naar versie {nieuw}.\n"
                             "Sluit het programma en start het opnieuw om de nieuwe versie te gebruiken.")
-
-    def logo_op_pdf(self):
-        cfg = laad_config()  # altijd vers, zodat wijzigingen in config.json meedoen
-        if not logo_pad(cfg).exists():
-            messagebox.showerror("Logo ontbreekt",
-                                 f"Logo niet gevonden:\n{logo_pad(cfg)}\n\nZet logo.png in de map van het programma.")
-            return
-        bestanden = filedialog.askopenfilenames(title="Kies factuur(en)", filetypes=[("PDF", "*.pdf")])
-        if not bestanden:
-            return
-        uitvoer = Path(bestanden[0]).parent / "met_logo"
-        uitvoer.mkdir(exist_ok=True)
-        fouten, waarschuwingen = [], []
-        for pad in bestanden:
-            naam = Path(pad).name
-            try:
-                for w in voorzie_van_logo(pad, uitvoer / naam, cfg):
-                    waarschuwingen.append(f"{naam}: {w}")
-            except Exception as e:  # noqa: BLE001
-                fouten.append(f"{naam}: {e}")
-
-        tekst = f"{len(bestanden)} factuur/facturen verwerkt in:\n{uitvoer}"
-        if waarschuwingen:
-            tekst += "\n\nLet op:\n" + "\n".join(waarschuwingen)
-        if fouten:
-            tekst += "\n\nNiet gelukt:\n" + "\n".join(fouten)
-            messagebox.showwarning("Niet alles gelukt", tekst)
-        elif waarschuwingen:
-            messagebox.showwarning("Klaar, met waarschuwing", tekst)
-        else:
-            messagebox.showinfo("Klaar", tekst)
-        if sys.platform == "win32" and not fouten:
-            os.startfile(uitvoer)
-
-    def intramed_omzetten(self):
-        cfg = laad_config()
-        bestanden = filedialog.askopenfilenames(title="Kies Intramed-factuur(en)", filetypes=[("PDF", "*.pdf")])
-        if not bestanden:
-            return
-        uitvoer = Path(bestanden[0]).parent / "omgezet"
-        uitvoer.mkdir(exist_ok=True)
-        fouten, waarschuwingen, klaar = [], [], 0
-        for pad in bestanden:
-            naam = Path(pad).name
-            try:
-                g = lees_intramed(pad)
-                maak_factuur(uitvoer / f"Factuur_{g['nummer'] or Path(pad).stem}.pdf", cfg, g)
-                waarschuwingen += [f"{naam}: {w}" for w in g["waarschuwingen"]]
-                klaar += 1
-            except Exception as e:  # noqa: BLE001
-                fouten.append(f"{naam}: {e}")
-        tekst = f"{klaar} factuur/facturen omgezet in:\n{uitvoer}"
-        if waarschuwingen:
-            tekst += "\n\nLet op:\n" + "\n".join(waarschuwingen)
-        if fouten:
-            tekst += "\n\nNiet gelukt:\n" + "\n".join(fouten)
-            messagebox.showwarning("Niet alles gelukt", tekst)
-        elif waarschuwingen:
-            messagebox.showwarning("Klaar, met waarschuwing", tekst)
-        else:
-            messagebox.showinfo("Klaar", tekst)
-        if sys.platform == "win32" and klaar:
-            os.startfile(uitvoer)
-
-    def nieuwe_factuur(self):
-        NieuweFactuur(self)
-
-    def instellingen(self):
-        laad_config()  # maakt config.json aan als die ontbreekt
-        if sys.platform == "win32":
-            subprocess.Popen(["notepad", str(CONFIG_PAD)])
-        else:
-            subprocess.Popen(["xdg-open", str(CONFIG_PAD)])
 
 
 class NieuweFactuur(tk.Toplevel):
