@@ -27,7 +27,7 @@ Een foto van een uitdraai werkt niet. Exporteer de factuur uit Intramed als PDF,
 
 ## Nieuwe factuur maken
 
-Vul de klant, het factuurnummer en de datum in. Per regel vul je de omschrijving, het aantal en de stuksprijs in. Bij btw vul je óf een percentage in (bijv. `21%`, dan rekent het programma de btw uit over aantal × stuksprijs), óf een bedrag in euro (bijv. `5,25`). Het totaal per regel is aantal × stuksprijs + btw. Het programma telt alles op.
+Vul de klant, het factuurnummer en de datum in. De factuur wordt automatisch opgeslagen in de map die je bij Instellingen hebt gekozen, onder de naam `FR24-1 - Klantnaam.pdf`. Per regel vul je de omschrijving, het aantal en de stuksprijs in. Bij btw vul je óf een percentage in (bijv. `21%`, dan rekent het programma de btw uit over aantal × stuksprijs), óf een bedrag in euro (bijv. `5,25`). Het totaal per regel is aantal × stuksprijs + btw. Het programma telt alles op.
 
 ## Starten
 
@@ -40,6 +40,7 @@ Klik op **Instellingen** om het venster te openen. Daar vul je de bedrijfsgegeve
 - **Factuurnummer:** vul een voorvoegsel in (bijv. `FR24-`) en het volgende nummer (bijv. `1`). Dan krijg je FR24-1, FR24-2, enzovoort. Elk nummer moet uniek zijn en mag niet overgeslagen worden.
 - **Intramed-logo:** de positie en breedte van het logo op Intramed-facturen, in mm.
 - **Briefpapier:** de bestandsnaam van het briefpapier (standaard `briefpapier.pdf`).
+- **Map voor opgeslagen facturen:** kies met **Kies map...** waar de eigen facturen komen. Leeg laten betekent de map `facturen` naast het programma. Bestaat er al een factuur met dezelfde naam, dan vraagt het programma of je die wilt overschrijven.
 
 Wijzigingen worden direct opgeslagen en bij de volgende factuur gebruikt.
 

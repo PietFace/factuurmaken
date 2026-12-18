@@ -50,6 +50,7 @@ STANDAARD_CONFIG = {
     "factuurnummer_prefix": "",
     "volgend_nummer": 1,
     "betaaltermijn_dagen": 14,
+    "factuurmap": "",          # map waar eigen facturen worden opgeslagen; leeg = map "facturen" naast het programma
 }
 
 
@@ -341,6 +342,19 @@ def laad_facturen():
     if not FACTUREN_PAD.exists():
         return []
     return json.loads(FACTUREN_PAD.read_text(encoding="utf-8"))
+
+
+def factuurmap(cfg):
+    """Map voor eigen facturen: de ingestelde map, of 'facturen' naast het programma."""
+    pad = Path(cfg.get("factuurmap") or (BASE / "facturen"))
+    pad.mkdir(parents=True, exist_ok=True)
+    return pad
+
+
+def bestandsnaam_factuur(nummer, klant):
+    """Bijv. 'FR24-1 - Jan de Vries.pdf'. Verboden bestandstekens worden vervangen."""
+    naam = f"{nummer} - {klant}.pdf"
+    return re.sub(r'[\\/:*?"<>|]', "-", naam).strip()
 
 
 def sla_facturen_op(lijst):
@@ -671,7 +685,27 @@ class InstellingenVenster(tk.Toplevel):
             self.velden[("", sleutel)] = e
             rij += 1
 
+        tekstlabel(inhoud, "Map voor opgeslagen facturen").grid(row=rij, column=0, sticky="w", pady=3, padx=(0, 12))
+        mapframe = tk.Frame(inhoud, bg=KLEUR["wit"])
+        mapframe.grid(row=rij, column=1, sticky="w", pady=3)
+        e = invoerveld(mapframe, 36)
+        e.insert(0, str(cfg.get("factuurmap", "")))
+        e.pack(side="left")
+        self.velden[("", "factuurmap")] = e
+        knop(mapframe, "Kies map...", self.kies_map, False).pack(side="left", padx=(8, 0))
+        rij += 1
+        tekstlabel(inhoud, "Leeg laten = map 'facturen' naast het programma", 9, "normal", "grijs").grid(
+            row=rij, column=1, sticky="w", pady=(0, 3))
+        rij += 1
+
         knop(inhoud, "Opslaan", self.opslaan, True).grid(row=rij, column=0, columnspan=2, sticky="we", pady=(22, 0))
+
+    def kies_map(self):
+        gekozen = filedialog.askdirectory(parent=self, title="Kies de map voor opgeslagen facturen")
+        if gekozen:
+            e = self.velden[("", "factuurmap")]
+            e.delete(0, "end")
+            e.insert(0, gekozen)
 
     def opslaan(self):
         cfg = laad_config()
@@ -861,10 +895,14 @@ class NieuweFactuur(tk.Toplevel):
             messagebox.showerror("Fout", f"Factuurnummer {nummer} staat al in het overzicht. Kies een ander nummer.",
                                  parent=self)
             return
-        standaardnaam = f"Factuur_{nummer}.pdf".replace("/", "-")
-        doel = filedialog.asksaveasfilename(parent=self, defaultextension=".pdf", initialfile=standaardnaam,
-                                            filetypes=[("PDF", "*.pdf")])
-        if not doel:
+        try:
+            doel = factuurmap(cfg) / bestandsnaam_factuur(nummer, klant["naam"])
+        except OSError as e:
+            messagebox.showerror("Fout", f"De map voor facturen kan niet worden gebruikt:\n{e}\n\n"
+                                         "Kies een andere map in Instellingen.", parent=self)
+            return
+        if doel.exists() and not messagebox.askyesno(
+                "Bestaat al", f"Er staat al een factuur met deze naam:\n{doel.name}\n\nOverschrijven?", parent=self):
             return
         g = {
             "klant": klant,
