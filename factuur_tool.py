@@ -344,9 +344,9 @@ def laad_facturen():
     return json.loads(FACTUREN_PAD.read_text(encoding="utf-8"))
 
 
-def factuurmap(cfg):
-    """Map voor eigen facturen: de ingestelde map, of 'facturen' naast het programma."""
-    pad = Path(cfg.get("factuurmap") or (BASE / "facturen"))
+def factuurmap(cfg, jaar):
+    """Jaarmap (bijv. 2026) binnen de ingestelde map, of binnen 'facturen' naast het programma."""
+    pad = Path(cfg.get("factuurmap") or (BASE / "facturen")) / f"{jaar:04d}"
     pad.mkdir(parents=True, exist_ok=True)
     return pad
 
@@ -694,7 +694,7 @@ class InstellingenVenster(tk.Toplevel):
         self.velden[("", "factuurmap")] = e
         knop(mapframe, "Kies map...", self.kies_map, False).pack(side="left", padx=(8, 0))
         rij += 1
-        tekstlabel(inhoud, "Leeg laten = map 'facturen' naast het programma", 9, "normal", "grijs").grid(
+        tekstlabel(inhoud, "Per jaar komt er een eigen map in. Leeg laten = map 'facturen' naast het programma", 9, "normal", "grijs").grid(
             row=rij, column=1, sticky="w", pady=(0, 3))
         rij += 1
 
@@ -896,7 +896,7 @@ class NieuweFactuur(tk.Toplevel):
                                  parent=self)
             return
         try:
-            doel = factuurmap(cfg) / bestandsnaam_factuur(nummer, klant["naam"])
+            doel = factuurmap(cfg, factuurdatum.year) / bestandsnaam_factuur(nummer, klant["naam"])
         except OSError as e:
             messagebox.showerror("Fout", f"De map voor facturen kan niet worden gebruikt:\n{e}\n\n"
                                          "Kies een andere map in Instellingen.", parent=self)
