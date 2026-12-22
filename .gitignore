@@ -8,3 +8,6 @@ dist/
 build/
 *.spec
 facturen.json
+*.bak
+*.tmp
+facturen/

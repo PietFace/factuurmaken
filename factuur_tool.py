@@ -4,17 +4,22 @@ Factuurtool: voorziet Intramed-facturen van het logo en maakt nieuwe facturen.
 Gebruik:
   - "Intramed-factuur(en) voorzien van logo": kies één of meer PDF's.
     Er komt een map "met_logo" naast de bronbestanden met de aangepaste PDF's.
-  - "Nieuwe factuur maken": vul het formulier in, je krijgt een PDF met logo.
-  - "Instellingen": opent config.json (logo, positie, bedrijfsgegevens).
+  - "Intramed-PDF omzetten naar factuur": zet de gegevens over op het briefpapier (map "omgezet").
+  - "Nieuwe factuur maken": vul het formulier in, je krijgt een PDF op het briefpapier.
+  - "Facturen en betalingen": overzicht van eigen facturen.
+  - "Instellingen": bedrijfsgegevens, factuurnummer, mappen en logo.
 """
 
 import io
 import json
-import re
 import os
+import re
+import shutil
 import subprocess
 import sys
+import threading
 from datetime import datetime, timedelta
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 import tkinter as tk
@@ -24,7 +29,9 @@ from PIL import Image, ImageTk
 from pypdf import PdfReader, PdfWriter
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.units import mm
-from reportlab.lib.utils import ImageReader
+from reportlab.lib.utils import ImageReader, simpleSplit
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen import canvas
 
 BASE = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).parent
@@ -54,11 +61,28 @@ STANDAARD_CONFIG = {
 }
 
 
+def lees_json(pad):
+    try:
+        return json.loads(pad.read_text(encoding="utf-8"))
+    except ValueError as e:
+        raise ValueError(f"{pad.name} is beschadigd en kan niet worden gelezen.\n\n"
+                         f"De vorige versie staat in {pad.name}.bak in de map:\n{pad.parent}") from e
+
+
+def schrijf_json(pad, gegevens):
+    """Schrijft eerst naar een tijdelijk bestand en bewaart de vorige versie als .bak."""
+    tijdelijk = pad.with_name(pad.name + ".tmp")
+    tijdelijk.write_text(json.dumps(gegevens, indent=2, ensure_ascii=False), encoding="utf-8")
+    if pad.exists():
+        shutil.copyfile(pad, pad.with_name(pad.name + ".bak"))
+    os.replace(tijdelijk, pad)
+
+
 def laad_config():
     """Leest config.json opnieuw in. Ontbrekende velden krijgen de standaardwaarde."""
     if not CONFIG_PAD.exists():
-        CONFIG_PAD.write_text(json.dumps(STANDAARD_CONFIG, indent=2, ensure_ascii=False), encoding="utf-8")
-    cfg = json.loads(CONFIG_PAD.read_text(encoding="utf-8"))
+        schrijf_json(CONFIG_PAD, STANDAARD_CONFIG)
+    cfg = lees_json(CONFIG_PAD)
     for sleutel, waarde in STANDAARD_CONFIG.items():
         if isinstance(waarde, dict):
             huidig = cfg.get(sleutel) if isinstance(cfg.get(sleutel), dict) else {}
@@ -69,7 +93,7 @@ def laad_config():
 
 
 def sla_config_op(cfg):
-    CONFIG_PAD.write_text(json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8")
+    schrijf_json(CONFIG_PAD, cfg)
 
 
 def logo_pad(cfg):
@@ -78,13 +102,15 @@ def logo_pad(cfg):
 
 
 def briefpapier_pad(cfg):
-    """Pad naar het briefpapier-PDF, of None als er geen (bestaand) briefpapier is."""
+    """Pad naar het briefpapier-PDF, of None als dat in Instellingen is leeggelaten."""
     naam = (cfg.get("briefpapier") or "").strip()
     if not naam:
         return None
     pad = Path(naam)
     pad = pad if pad.is_absolute() else BASE / pad
-    return pad if pad.exists() else None
+    if not pad.exists():
+        raise ValueError(f"het briefpapier is niet gevonden: {pad}\nControleer de bestandsnaam bij Instellingen.")
+    return pad
 
 
 def euro(bedrag):
@@ -138,30 +164,44 @@ def voorzie_van_logo(bron, doel, cfg):
 
 # ---------------------------------------------------------------- Intramed-PDF uitlezen en omzetten
 
-BEDRAG = r"-?\d{1,3}(?:\.\d{3})*,\d{2}"
-REGEL_PATROON = re.compile(rf"^(?P<omschr>.+?)\s+(?P<aantal>\d+)\s+(?P<stuk>{BEDRAG})\s+(?P<btw>{BEDRAG})\s+(?P<totaal>{BEDRAG})$")
+BEDRAG = r"-?(?:\d{1,3}(?:\.\d{3})+|\d+),\d{2}"
+REGEL_PATROON = re.compile(rf"^(?P<omschr>.+?)\s+(?P<aantal>-?\d+(?:,\d+)?)\s+(?P<stuk>{BEDRAG})\s+(?P<btw>{BEDRAG})\s+(?P<totaal>{BEDRAG})$")
 
 
 def _getal(tekst):
-    """Leest een bedrag of getal met komma of punt. Lege invoer telt als 0."""
+    """
+    Leest een getal in Nederlandse notatie: 1250 / 1.250 / 1.250,50 / 12,5 / 12.50.
+    Een punt met precies drie cijfers erna is een duizendtal. Lege invoer telt als 0.
+    """
     tekst = tekst.strip().replace("€", "").replace(" ", "")
     if not tekst:
         return 0.0
-    return float(tekst.replace(".", "").replace(",", ".")) if "," in tekst else float(tekst)
+    if re.fullmatch(r"-?[1-9]\d{0,2}(\.\d{3})+(,\d+)?", tekst, re.ASCII):
+        return float(tekst.replace(".", "").replace(",", "."))
+    if re.fullmatch(r"-?(\d+([.,]\d+)?|[.,]\d+)", tekst, re.ASCII):
+        return float(tekst.replace(",", "."))
+    raise ValueError(f"geen geldig getal: {tekst}")
+
+
+def _afgerond(waarde):
+    """Rondt een Decimal af op centen, halve centen naar boven."""
+    return float(waarde.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+
+
+def _keer(a, b):
+    return _afgerond(Decimal(str(a)) * Decimal(str(b)))
 
 
 def _btw_bedrag(tekst, basisbedrag):
     """
-    Geeft het btw-bedrag. "21%" rekent het uit over basisbedrag (aantal x stuksprijs).
-    Een gewoon getal, zoals "5,25", is een vast bedrag in euro.
+    Geeft (btw-bedrag, tarief). "21%" rekent het uit over basisbedrag (aantal x stuksprijs).
+    Een gewoon getal, zoals "5,25", is een vast bedrag in euro; het tarief is dan None.
     """
-    from decimal import ROUND_HALF_UP, Decimal
     tekst = tekst.strip()
     if tekst.endswith("%"):
-        ruw = Decimal(str(basisbedrag)) * Decimal(str(_getal(tekst[:-1]))) / Decimal(100)
-    else:
-        ruw = Decimal(str(_getal(tekst)))
-    return float(ruw.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+        tarief = _getal(tekst[:-1])
+        return _afgerond(Decimal(str(basisbedrag)) * Decimal(str(tarief)) / 100), tarief
+    return _afgerond(Decimal(str(_getal(tekst)))), None
 
 
 def _bedrag(tekst):
@@ -186,20 +226,29 @@ def lees_intramed(pad):
     """
     Leest een Intramed-factuur (PDF met tekst). Haalt klant, datum, nummer, regels en totalen eruit.
     De bedragen worden overgenomen zoals Intramed ze heeft. Er wordt niets herberekend.
+    Is een onderdeel niet zeker herkend, dan volgt een ValueError: liever geen factuur dan een onvolledige.
     """
     with pdfplumber.open(str(pad)) as pdf:
         rijen = _rijen_op_hoogte(pdf.pages[0])
-    waarschuwingen = []
+        extra_paginas = any(p.extract_words() for p in pdf.pages[1:])
+    if not rijen:
+        raise ValueError("er staat geen tekst in deze PDF (is het een foto of scan?).")
+    waarschuwingen, problemen = [], []
+    if extra_paginas:
+        problemen.append("de factuur heeft meer dan één pagina.")
 
     klant_regels = [" ".join(w["text"] for w in r["woorden"] if w["x0"] < 300)
                     for r in rijen if 140 <= r["top"] <= 200 and r["woorden"][0]["x0"] < 300]
     klant_regels = [k for k in klant_regels if k]
-    if len(klant_regels) < 3:
+    if not klant_regels:
+        problemen.append("klantgegevens niet gevonden.")
+    elif len(klant_regels) < 3:
         waarschuwingen.append("klantgegevens niet volledig gevonden, controleer de factuur.")
     klant = {
         "naam": klant_regels[0] if len(klant_regels) > 0 else "",
         "adres": klant_regels[1] if len(klant_regels) > 1 else "",
         "postcode_plaats": klant_regels[2] if len(klant_regels) > 2 else "",
+        "extra": klant_regels[3:],
     }
 
     datum, nummer = None, None
@@ -210,11 +259,9 @@ def lees_intramed(pad):
             if nummer is None and w["x0"] > 400 and 200 <= r["top"] < 240 and re.fullmatch(r"\d+", w["text"]):
                 nummer = w["text"]
     if datum is None:
-        waarschuwingen.append("factuurdatum niet gevonden.")
-        datum = datetime.now()
+        problemen.append("factuurdatum niet gevonden.")
     if nummer is None:
-        waarschuwingen.append("factuurnummer niet gevonden.")
-        nummer = ""
+        problemen.append("factuurnummer niet gevonden.")
 
     start = next((r["top"] for r in rijen if r["tekst"].startswith("Omschrijving")), None)
     eind = next((r["top"] for r in rijen if r["tekst"].startswith("Betaling binnen")), None)
@@ -224,12 +271,12 @@ def lees_intramed(pad):
             if start < r["top"] < eind:
                 m = REGEL_PATROON.match(r["tekst"])
                 if m:
-                    regels.append((m["omschr"], float(m["aantal"]), _bedrag(m["stuk"]),
+                    regels.append((m["omschr"], _bedrag(m["aantal"]), _bedrag(m["stuk"]),
                                    _bedrag(m["btw"]), _bedrag(m["totaal"])))
                 else:
-                    waarschuwingen.append(f"regel niet herkend: '{r['tekst']}'")
+                    problemen.append(f"regel niet herkend: '{r['tekst']}'")
     if not regels:
-        waarschuwingen.append("geen factuurregels gevonden.")
+        problemen.append("geen factuurregels gevonden.")
 
     def zoek_bedrag(label):
         for r in rijen:
@@ -241,94 +288,208 @@ def lees_intramed(pad):
     totaal = zoek_bedrag("Totaal bedrag")
     btw = zoek_bedrag("BTW:")
     if totaal is None or btw is None:
-        waarschuwingen.append("totaal of btw-bedrag niet gevonden.")
+        problemen.append("totaal of btw-bedrag niet gevonden.")
     else:
-        if abs(sum(r[4] for r in regels) - totaal) > 0.01:
-            waarschuwingen.append("som van de regels klopt niet met het totaalbedrag.")
+        if round(abs(sum(r[4] for r in regels) - totaal), 2) > 0.01:
+            problemen.append("som van de regels klopt niet met het totaalbedrag.")
+
+    # Betaaltekst onderaan letterlijk overnemen (termijn, banknummer, tenaamstelling)
+    betaaltekst = []
+    for r in rijen:
+        if eind is not None and r["top"] >= eind:
+            tekst = re.sub(rf"(BTW:|Totaal bedrag)\s+{BEDRAG}", "", r["tekst"]).strip()
+            if re.search(rf"(?<!\S){BEDRAG}(?!\S)", tekst):
+                problemen.append(f"bedrag onderaan niet herkend: '{tekst}'")
+            elif tekst:
+                betaaltekst.append(tekst)
+    m = re.search(r"binnen (\d+) dagen", " ".join(betaaltekst))
+    vervaldatum = datum + timedelta(days=int(m.group(1))) if m and datum else None
+
+    if problemen:
+        raise ValueError("niet omgezet, want niet alles is herkend:\n  - " + "\n  - ".join(problemen)
+                         + "\n  Gebruik voor deze factuur de knop 'voorzien van logo'.")
 
     return {"klant": klant, "datum": datum, "nummer": nummer, "regels": regels,
-            "totaal": totaal, "btw": btw, "waarschuwingen": waarschuwingen}
+            "totaal": totaal, "btw": btw, "waarschuwingen": waarschuwingen,
+            "betaaltekst": betaaltekst, "vervaldatum": vervaldatum}
+
+
+def _lettertypen():
+    """Arial van Windows (kent ook letters als ğ en ł). Zonder Arial: Helvetica."""
+    if "FactuurArial" not in pdfmetrics.getRegisteredFontNames():
+        fonts = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
+        try:
+            pdfmetrics.registerFont(TTFont("FactuurArial", str(fonts / "arial.ttf")))
+            pdfmetrics.registerFont(TTFont("FactuurArial-Bold", str(fonts / "arialbd.ttf")))
+        except Exception:  # noqa: BLE001
+            return "Helvetica", "Helvetica-Bold"
+    return "FactuurArial", "FactuurArial-Bold"
+
+
+def _procent(tarief):
+    return f"{tarief:g}%".replace(".", ",")
+
+
+def _btw_regels(g):
+    """Regels voor het totalenblok. Eigen facturen: per tarief. Intramed: letterlijk het btw-bedrag."""
+    if "tarieven" not in g:
+        return [("Waarvan BTW", g["btw"])]
+    groepen = {}
+    for (_, aantal, stuk, btw, _), tarief in zip(g["regels"], g["tarieven"]):
+        basis, bedrag = groepen.get(tarief, (0.0, 0.0))
+        groepen[tarief] = (basis + _keer(aantal, stuk), bedrag + btw)
+    uit = [("Totaal excl. BTW", round(sum(b for b, _ in groepen.values()), 2))]
+    for tarief, (basis, bedrag) in groepen.items():
+        if tarief is not None:
+            uit.append((f"BTW {_procent(tarief)} over {euro(basis)}", round(bedrag, 2)))
+        elif round(bedrag, 2) or len(groepen) == 1:
+            uit.append(("BTW", round(bedrag, 2)))
+    return uit
+
+
+def _teken_kop_zonder_briefpapier(c, cfg, gewoon):
+    w, h = A4
+    if logo_pad(cfg).exists():
+        logo = ImageReader(str(logo_pad(cfg)))
+        iw, ih = logo.getSize()
+        c.drawImage(logo, 20 * mm, h - 12 * mm - 55 * mm * ih / iw, width=55 * mm, height=55 * mm * ih / iw, mask="auto")
+    c.setFont(gewoon, 9)
+    y = h - 16 * mm
+    for sleutel in ("naam", "adres", "postcode_plaats", "telefoon", "email"):
+        if cfg["bedrijf"].get(sleutel):
+            c.drawRightString(w - 20 * mm, y, cfg["bedrijf"][sleutel])
+            y -= 4.5 * mm
 
 
 def maak_factuur(doel, cfg, g):
     """
     Maakt een factuur op het standaardbriefpapier. g bevat klant, datum, nummer, regels
     (omschrijving, aantal, stuksprijs, btw-bedrag, totaal) en de totalen. Bedragen worden letterlijk overgenomen.
+    Optioneel: tarieven (per regel, eigen facturen), betaaltekst en vervaldatum (Intramed, letterlijk uit de PDF).
+    Past het niet op één pagina, dan volgt een vervolgpagina op hetzelfde briefpapier.
     """
     b = cfg["bedrijf"]
+    bp = briefpapier_pad(cfg)
+    gewoon, vet = _lettertypen()
     factuurdatum = g["datum"]
-    vervaldatum = factuurdatum.date() + timedelta(days=cfg["betaaltermijn_dagen"])
+    if "betaaltekst" in g:
+        vervaldatum = g["vervaldatum"]
+    else:
+        vervaldatum = factuurdatum + timedelta(days=cfg["betaaltermijn_dagen"])
     w, h = A4
+    links, rechts = 20 * mm, w - 20 * mm
     buf = io.BytesIO()
     c = canvas.Canvas(buf, pagesize=A4)
+    if not bp:
+        _teken_kop_zonder_briefpapier(c, cfg, gewoon)
 
-    c.setFont("Helvetica", 10)
+    c.setFont(gewoon, 10)
     y = h - 60 * mm
-    for regel in [g["klant"]["naam"], g["klant"]["adres"], g["klant"]["postcode_plaats"]]:
+    k = g["klant"]
+    for regel in [k["naam"], k["adres"], k["postcode_plaats"], *k.get("extra", [])]:
         if regel:
-            c.drawString(20 * mm, y, regel)
+            c.drawString(links, y, regel)
             y -= 5 * mm
 
-    c.setFont("Helvetica-Bold", 16)
-    c.drawString(20 * mm, h - 95 * mm, "Factuur")
-    c.setFont("Helvetica", 10)
-    for i, (label, waarde) in enumerate([("Factuurnummer:", g["nummer"]),
-                                        ("Factuurdatum:", factuurdatum.strftime("%d-%m-%Y")),
-                                        ("Vervaldatum:", vervaldatum.strftime("%d-%m-%Y"))]):
+    c.setFont(vet, 16)
+    c.drawString(links, h - 95 * mm, "Factuur")
+    c.setFont(gewoon, 10)
+    gegevens = [("Factuurnummer:", g["nummer"]), ("Factuurdatum:", factuurdatum.strftime("%d-%m-%Y"))]
+    if vervaldatum:
+        gegevens.append(("Vervaldatum:", vervaldatum.strftime("%d-%m-%Y")))
+    for i, (label, waarde) in enumerate(gegevens):
         c.drawString(120 * mm, h - (95 + 6 * i) * mm, label)
-        c.drawRightString(w - 20 * mm, h - (95 + 6 * i) * mm, waarde)
+        c.drawRightString(rechts, h - (95 + 6 * i) * mm, waarde)
 
-    y = h - 120 * mm
-    c.setFont("Helvetica-Bold", 9)
-    c.drawString(20 * mm, y, "Omschrijving")
-    c.drawRightString(125 * mm, y, "Aantal")
-    c.drawRightString(150 * mm, y, "Stuksprijs")
-    c.drawRightString(170 * mm, y, "BTW")
-    c.drawRightString(w - 20 * mm, y, "Totaal")
-    c.line(20 * mm, y - 2 * mm, w - 20 * mm, y - 2 * mm)
+    # Kolommen: rechterkant in mm. Eigen facturen hebben ook een kolom met het btw-tarief.
+    tarieven = g.get("tarieven")
+    x_aantal, x_stuk, x_tarief, x_btw = (112, 134, 148, 168) if tarieven else (125, 150, None, 170)
 
-    c.setFont("Helvetica", 9)
-    y -= 8 * mm
-    for omschr, aantal, stuk, btw_bedrag, totaal in g["regels"]:
-        c.drawString(20 * mm, y, omschr[:70])
-        c.drawRightString(125 * mm, y, f"{aantal:g}".replace(".", ","))
-        c.drawRightString(150 * mm, y, euro(stuk))
-        c.drawRightString(170 * mm, y, euro(btw_bedrag))
-        c.drawRightString(w - 20 * mm, y, euro(totaal))
-        y -= 6 * mm
+    def tabelkop(y):
+        c.setFont(vet, 9)
+        c.drawString(links, y, "Omschrijving")
+        c.drawRightString(x_aantal * mm, y, "Aantal")
+        c.drawRightString(x_stuk * mm, y, "Stuksprijs")
+        if tarieven:
+            c.drawRightString(x_tarief * mm, y, "BTW %")
+        c.drawRightString(x_btw * mm, y, "BTW")
+        c.drawRightString(rechts, y, "Totaal")
+        c.line(links, y - 2 * mm, rechts, y - 2 * mm)
+        c.setFont(gewoon, 9)
+        return y - 8 * mm
 
-    y -= 4 * mm
-    c.line(120 * mm, y + 3 * mm, w - 20 * mm, y + 3 * mm)
-    c.drawString(120 * mm, y, "Waarvan BTW")
-    c.drawRightString(w - 20 * mm, y, euro(g["btw"]))
-    y -= 6 * mm
-    c.setFont("Helvetica-Bold", 10)
-    c.drawString(120 * mm, y, "Totaal te betalen")
-    c.drawRightString(w - 20 * mm, y, euro(g["totaal"]))
+    pagina = 1
 
-    c.setFont("Helvetica", 10)
+    def nieuwe_pagina():
+        nonlocal pagina
+        c.showPage()
+        pagina += 1
+        if not bp:
+            _teken_kop_zonder_briefpapier(c, cfg, gewoon)
+        c.setFont(gewoon, 10)
+        c.drawString(links, h - 60 * mm, f"Factuur {g['nummer']}, pagina {pagina}")
+        return h - 72 * mm
+
+    onderrand = 28 * mm  # boven de scheidingslijn van het briefpapier (op 21 mm)
+    y = tabelkop(h - 120 * mm)
+    for i, (omschr, aantal, stuk, btw_bedrag, totaal) in enumerate(g["regels"]):
+        tekstregels = simpleSplit(omschr, gewoon, 9, (x_aantal - 14) * mm - links) or [""]
+        if y - (len(tekstregels) - 1) * 4 * mm < onderrand:
+            y = tabelkop(nieuwe_pagina())
+        c.drawRightString(x_aantal * mm, y, f"{aantal:.10g}".replace(".", ","))
+        c.drawRightString(x_stuk * mm, y, euro(stuk))
+        if tarieven and tarieven[i] is not None:
+            c.drawRightString(x_tarief * mm, y, _procent(tarieven[i]))
+        c.drawRightString(x_btw * mm, y, euro(btw_bedrag))
+        c.drawRightString(rechts, y, euro(totaal))
+        for t in tekstregels:
+            c.drawString(links, y, t)
+            y -= 4 * mm
+        y -= 2 * mm
+
     voet = []
-    if b.get("iban"):
+    if "betaaltekst" in g:
+        voet += g["betaaltekst"]
+    elif b.get("iban"):
         voet.append(f"IBAN: {b['iban']}")
     if b.get("kvk"):
         voet.append(f"KvK: {b['kvk']}")
     if b.get("btw"):
         voet.append(f"BTW-nummer: {b['btw']}")
-    voet.append(f"Betaal vóór {vervaldatum.strftime('%d-%m-%Y')} onder vermelding van {g['nummer']}.")
-    yv = 46 * mm  # boven de scheidingslijn van het briefpapier (op 21 mm)
-    for regel in voet:
-        c.drawString(20 * mm, yv, regel)
-        yv -= 6 * mm
+    if "betaaltekst" not in g:
+        voet.append(f"Betaal vóór {vervaldatum.strftime('%d-%m-%Y')} onder vermelding van {g['nummer']}.")
+    voet_boven = onderrand + 6 * mm * (len(voet) - 1)
+
+    # Totalen en betaalgegevens blijven bij elkaar
+    totalen = _btw_regels(g)
+    if y - (4 + 6 * len(totalen)) * mm < voet_boven + 8 * mm:
+        y = nieuwe_pagina()
+    x_label = (105 if tarieven else 120) * mm
+    y -= 4 * mm
+    c.line(x_label, y + 3 * mm, rechts, y + 3 * mm)
+    y -= 1 * mm
+    c.setFont(gewoon, 9)
+    for label, bedrag in totalen:
+        c.drawString(x_label, y, label)
+        c.drawRightString(rechts, y, euro(bedrag))
+        y -= 6 * mm
+    c.setFont(vet, 10)
+    c.drawString(x_label, y, "Totaal te betalen")
+    c.drawRightString(rechts, y, euro(g["totaal"]))
+
+    c.setFont(gewoon, 10)
+    for i, regel in enumerate(voet):
+        c.drawString(links, voet_boven - i * 6 * mm, regel)
     c.save()
+
     buf.seek(0)
-    inhoud = PdfReader(buf).pages[0]
-    bp = briefpapier_pad(cfg)
-    if bp:
-        schrijver = PdfWriter(clone_from=str(bp))
-        schrijver.pages[0].merge_page(inhoud)
-    else:
-        schrijver = PdfWriter()
-        schrijver.add_page(inhoud)
+    schrijver = PdfWriter()
+    for inhoud in PdfReader(buf).pages:
+        if bp:
+            schrijver.add_page(PdfReader(str(bp)).pages[0])
+            schrijver.pages[-1].merge_page(inhoud)
+        else:
+            schrijver.add_page(inhoud)
     with open(doel, "wb") as f:
         schrijver.write(f)
 
@@ -341,7 +502,7 @@ FACTUREN_PAD = BASE / "facturen.json"
 def laad_facturen():
     if not FACTUREN_PAD.exists():
         return []
-    return json.loads(FACTUREN_PAD.read_text(encoding="utf-8"))
+    return lees_json(FACTUREN_PAD)
 
 
 def factuurmap(cfg, jaar):
@@ -358,7 +519,7 @@ def bestandsnaam_factuur(nummer, klant):
 
 
 def sla_facturen_op(lijst):
-    FACTUREN_PAD.write_text(json.dumps(lijst, indent=2, ensure_ascii=False), encoding="utf-8")
+    schrijf_json(FACTUREN_PAD, lijst)
 
 
 def nummer_bestaat(nummer):
@@ -409,13 +570,25 @@ def zoek_update():
         return None
 
 
+def _installeer_pakketten(nieuw):
+    """Installeert gewijzigde Python-pakketten vóór de update. Mislukt dat, dan gaat de update niet door."""
+    huidig = BASE / "requirements.txt"
+    if not nieuw.exists() or (huidig.exists() and huidig.read_text(encoding="utf-8").split()
+                              == nieuw.read_text(encoding="utf-8").split()):
+        return
+    python = Path(sys.executable).with_name("python.exe")
+    if not python.exists():
+        python = Path(sys.executable)
+    subprocess.run([str(python), "-m", "pip", "install", "-r", str(nieuw)], check=True, capture_output=True,
+                   creationflags=MAP_ZONDER_VENSTER, timeout=600)
+
+
 def installeer_update(zip_url, sha_url):
     """
     Downloadt de release-zip, controleert de SHA-256 en zet pas daarna de bestanden neer.
     Klopt de controlesom niet, dan wordt er niets vervangen.
     """
     import hashlib
-    import shutil
     import tempfile
     import zipfile
 
@@ -431,6 +604,7 @@ def installeer_update(zip_url, sha_url):
         with zipfile.ZipFile(zpad) as z:
             z.extractall(tmp / "uit")
         bron = tmp / "uit"
+        _installeer_pakketten(bron / "requirements.txt")
         for naam in UPDATE_BESTANDEN:
             if (bron / naam).exists():
                 shutil.copyfile(bron / naam, BASE / (naam + ".nieuw"))
@@ -549,19 +723,38 @@ class App(tk.Tk):
             side="bottom", pady=14)
         self.after(300, self._update_bij_start)
 
+    def report_callback_exception(self, soort, fout, spoor):
+        """Zonder zwart venster is een onverwachte fout anders onzichtbaar."""
+        messagebox.showerror("Er ging iets mis", str(fout) or soort.__name__)
+
     def _update_bij_start(self):
-        maak_snelkoppeling()
-        gevonden = zoek_update()
-        if not gevonden:
-            return
-        nieuw, zip_url, sha_url = gevonden
-        try:
-            installeer_update(zip_url, sha_url)
-        except Exception:  # noqa: BLE001
-            return  # het huidige programma blijft werken
-        messagebox.showinfo("Update",
-                            f"Factuurtool is bijgewerkt naar versie {nieuw}.\n"
-                            "Sluit het programma en start het opnieuw om de nieuwe versie te gebruiken.")
+        """Zoekt en installeert de update op de achtergrond, zodat het venster bruikbaar blijft."""
+        self._update_melding = None
+
+        def werk():
+            maak_snelkoppeling()
+            gevonden = zoek_update()
+            if not gevonden:
+                return
+            nieuw, zip_url, sha_url = gevonden
+            try:
+                installeer_update(zip_url, sha_url)
+            except Exception as e:  # noqa: BLE001
+                self._update_melding = (f"De update naar versie {nieuw} is niet gelukt. "
+                                        f"Je kunt gewoon doorwerken met de huidige versie.\n\n{e}")
+                return
+            self._update_melding = (f"Factuurtool is bijgewerkt naar versie {nieuw}.\n"
+                                    "Sluit het programma en start het opnieuw om de nieuwe versie te gebruiken.")
+
+        self._update_draad = threading.Thread(target=werk)
+        self._update_draad.start()
+        self.after(500, self._wacht_op_update)
+
+    def _wacht_op_update(self):
+        if self._update_draad.is_alive():
+            self.after(500, self._wacht_op_update)
+        elif self._update_melding:
+            messagebox.showinfo("Update", self._update_melding)
 
     def logo_op_pdf(self):
         cfg = laad_config()  # altijd vers, zodat wijzigingen in config.json meedoen
@@ -608,7 +801,12 @@ class App(tk.Tk):
             naam = Path(pad).name
             try:
                 g = lees_intramed(pad)
-                maak_factuur(uitvoer / f"Factuur_{g['nummer'] or Path(pad).stem}.pdf", cfg, g)
+                doel = uitvoer / f"Factuur_{g['nummer']}.pdf"
+                if doel.exists() and not messagebox.askyesno(
+                        "Bestaat al", f"{doel.name} bestaat al in de map omgezet.\n\nOverschrijven met {naam}?"):
+                    waarschuwingen.append(f"{naam}: overgeslagen, {doel.name} bestond al.")
+                    continue
+                maak_factuur(doel, cfg, g)
                 waarschuwingen += [f"{naam}: {w}" for w in g["waarschuwingen"]]
                 klaar += 1
             except Exception as e:  # noqa: BLE001
@@ -872,17 +1070,23 @@ class NieuweFactuur(tk.Toplevel):
             messagebox.showerror("Fout", "Datum moet dd-mm-jjjj zijn, bijv. 18-12-2026.", parent=self)
             return
 
-        regels = []
-        for omschr, aantal, stuk, btw_bedrag in self.regels:
+        regels, tarieven = [], []
+        for nr, (omschr, aantal, stuk, btw_bedrag) in enumerate(self.regels, start=1):
             if not omschr.get().strip():
+                if stuk.get().strip() or btw_bedrag.get().strip() not in ("", "0,00"):
+                    messagebox.showerror("Fout", f"Regel {nr} heeft wel een prijs of btw, maar geen omschrijving.",
+                                         parent=self)
+                    return
                 continue
             try:
                 a_, s_ = _getal(aantal.get()), _getal(stuk.get())
-                b_ = _btw_bedrag(btw_bedrag.get(), round(a_ * s_, 2))
+                basis = _keer(a_, s_)
+                b_, tarief = _btw_bedrag(btw_bedrag.get(), basis)
             except ValueError:
                 messagebox.showerror("Fout", f"Controleer aantal, stuksprijs en btw bij '{omschr.get()}'.", parent=self)
                 return
-            regels.append((omschr.get().strip(), a_, s_, b_, round(a_ * s_ + b_, 2)))
+            regels.append((omschr.get().strip(), a_, s_, b_, round(basis + b_, 2)))
+            tarieven.append(tarief)
         if not regels:
             messagebox.showerror("Fout", "Vul minstens één regel in.", parent=self)
             return
@@ -909,6 +1113,7 @@ class NieuweFactuur(tk.Toplevel):
             "datum": factuurdatum,
             "nummer": nummer,
             "regels": regels,
+            "tarieven": tarieven,
             "btw": round(sum(r[3] for r in regels), 2),
             "totaal": round(sum(r[4] for r in regels), 2),
         }
