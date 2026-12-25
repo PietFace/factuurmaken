@@ -11,3 +11,5 @@ facturen.json
 *.bak
 *.tmp
 facturen/
+sjablonen.json
+brieven/

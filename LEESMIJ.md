@@ -52,6 +52,18 @@ Wijzigingen worden direct opgeslagen en bij de volgende factuur gebruikt.
 
 Let op: als een Intramed-factuur gedraaid is (`/Rotate`), geeft het programma een waarschuwing. Het logo kan dan op de verkeerde plek staan. Controleer die factuur handmatig.
 
+## Nieuwe brief maken
+
+1. Kies een sjabloon en vul **Aan**, de datum, het onderwerp en de ondertekenaar in.
+2. Vul onder **Invullen** je korte notities in en klik op **Zet in de brief**. De notities komen in de zinnen van het sjabloon te staan. Schrijf ze dus zo dat ze in de zin passen.
+3. Lees de tekst na, pas aan wat je wilt en klik op **Brief opslaan als PDF**.
+
+De brief komt op het briefpapier, in een map per jaar. De map kies je bij Instellingen (**Map voor brieven**).
+
+**Eigen sjabloon:** typ de tekst, zet op de invulplekken iets tussen blokhaken, bijvoorbeeld `[naam cliënt]`, en klik op **Bewaar als sjabloon**. Bewaar geen gegevens van een cliënt in een sjabloon. Sjablonen staan in `sjablonen.json` op deze pc en worden bij een update niet overschreven.
+
+Het programma gebruikt geen AI: er gaan geen gegevens de pc uit. Brieven kunnen medische gegevens bevatten, dus kies een map waar alleen bevoegde collega's bij kunnen.
+
 ## Facturen en betalingen
 
 Elke eigen factuur die je maakt, komt in het overzicht. Klik op **Facturen en betalingen** om het te openen.

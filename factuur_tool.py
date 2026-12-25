@@ -7,6 +7,7 @@ Gebruik:
   - "Intramed-PDF omzetten naar factuur": zet de gegevens over op het briefpapier (map "omgezet").
   - "Nieuwe factuur maken": vul het formulier in, je krijgt een PDF op het briefpapier.
   - "Facturen en betalingen": overzicht van eigen facturen.
+  - "Nieuwe brief maken": brief op het briefpapier, met sjablonen.
   - "Instellingen": bedrijfsgegevens, factuurnummer, mappen en logo.
 """
 
@@ -21,7 +22,7 @@ import threading
 from datetime import datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 import tkinter as tk
 
 import pdfplumber
@@ -57,6 +58,7 @@ STANDAARD_CONFIG = {
     "factuurnummer_prefix": "",
     "volgend_nummer": 1,
     "betaaltermijn_dagen": 14,
+    "briefmap": "",            # map waar brieven worden opgeslagen; leeg = map "brieven" naast het programma
     "factuurmap": "",          # map waar eigen facturen worden opgeslagen; leeg = map "facturen" naast het programma
 }
 
@@ -494,6 +496,127 @@ def maak_factuur(doel, cfg, g):
         schrijver.write(f)
 
 
+# ---------------------------------------------------------------- brieven en sjablonen
+
+SJABLONEN_PAD = BASE / "sjablonen.json"
+INVULVELD = re.compile(r"\[([^\[\]\n]+)\]")  # [naam cliënt] in een sjabloon wordt een invulveld
+
+STANDAARD_SJABLONEN = {
+    "Lege brief": {"onderwerp": "", "tekst": "Geachte [aanhef],\n\n\n\nMet vriendelijke groet,"},
+    "Verslag behandeling": {
+        "onderwerp": "Verslag fysiotherapie",
+        "tekst": "Geachte collega,\n\n"
+                 "Hierbij doe ik u verslag van de behandeling van [naam cliënt], geboren op [geboortedatum].\n\n"
+                 "De reden van aanmelding was [reden van aanmelding]. Bij het onderzoek zag ik [bevindingen].\n\n"
+                 "De behandeling bestond uit [behandeling]. Het verloop was als volgt: [verloop].\n\n"
+                 "Mijn advies is [advies].\n\n"
+                 "Heeft u vragen, dan hoor ik die graag.\n\n"
+                 "Met vriendelijke groet,",
+    },
+    "Betalingsherinnering": {
+        "onderwerp": "Betalingsherinnering",
+        "tekst": "Geachte [aanhef],\n\n"
+                 "Volgens onze administratie is factuur [factuurnummer] van [factuurdatum], "
+                 "met een bedrag van € [bedrag], nog niet betaald.\n\n"
+                 "Wilt u het bedrag binnen 14 dagen overmaken, onder vermelding van het factuurnummer? "
+                 "Heeft u al betaald, dan kunt u deze brief als niet verzonden beschouwen.\n\n"
+                 "Met vriendelijke groet,",
+    },
+}
+
+
+def laad_sjablonen():
+    if not SJABLONEN_PAD.exists():
+        return {naam: dict(v) for naam, v in STANDAARD_SJABLONEN.items()}
+    return lees_json(SJABLONEN_PAD)
+
+
+def invulvelden(tekst):
+    """Unieke invulvelden in volgorde van voorkomen."""
+    return list(dict.fromkeys(INVULVELD.findall(tekst)))
+
+
+def vul_in(tekst, waarden):
+    """Vervangt [veld] door de ingevulde waarde. Lege velden blijven staan, zodat ze opvallen."""
+    def vervang(m):
+        waarde = waarden.get(m.group(1), "").strip()
+        if not waarde:
+            return m.group(0)
+        na = m.string[m.end():m.end() + 1]
+        if na in (".", "!", "?") and waarde.endswith(na):
+            waarde = waarde[:-1]  # geen dubbele punt als de notitie al met een punt eindigt
+        return waarde
+    return INVULVELD.sub(vervang, tekst)
+
+
+def briefpad(cfg, datum, onderwerp, geadresseerde):
+    """Jaarmap met een bestandsnaam als '2026-12-25 - Verslag - Huisarts Jansen.pdf'."""
+    eerste = (geadresseerde.strip().splitlines() or [""])[0]
+    delen = [datum.strftime("%Y-%m-%d"), onderwerp.strip()[:60], eerste.strip()[:60]]
+    naam = " - ".join(d for d in delen if d)
+    naam = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "-", naam) + ".pdf"
+    pad = Path(cfg.get("briefmap") or (BASE / "brieven")) / f"{datum.year:04d}"
+    pad.mkdir(parents=True, exist_ok=True)
+    return pad / naam
+
+
+def maak_brief(doel, cfg, b):
+    """b bevat geadresseerde, datum, onderwerp, tekst en ondertekenaar."""
+    bp = briefpapier_pad(cfg)
+    gewoon, vet = _lettertypen()
+    w, h = A4
+    links, breedte = 20 * mm, w - 40 * mm
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=A4)
+
+    def begin_pagina():
+        if not bp:
+            _teken_kop_zonder_briefpapier(c, cfg, gewoon)
+        c.setFont(gewoon, 10)
+
+    begin_pagina()
+    y = h - 60 * mm
+    for regel in b["geadresseerde"].strip().splitlines():
+        for deel in simpleSplit(regel, gewoon, 10, 90 * mm):  # rechts staat de kop van het briefpapier
+            c.drawString(links, y, deel)
+            y -= 5 * mm
+
+    y = min(y - 8 * mm, h - 92 * mm)
+    c.drawString(links, y, f"Harlingen, {b['datum'].strftime('%d-%m-%Y')}")
+    y -= 9 * mm
+    if b["onderwerp"].strip():
+        c.setFont(vet, 10)
+        for deel in simpleSplit("Betreft: " + b["onderwerp"].strip(), vet, 10, breedte):
+            c.drawString(links, y, deel)
+            y -= 5 * mm
+        c.setFont(gewoon, 10)
+        y -= 4 * mm
+
+    tekst = b["tekst"].strip()
+    if b["ondertekenaar"].strip():
+        tekst += "\n\n\n" + b["ondertekenaar"].strip()
+    for alinea in tekst.replace("\t", "    ").split("\n"):
+        for deel in simpleSplit(alinea, gewoon, 10, breedte) or [""]:
+            if y < 28 * mm:
+                c.showPage()
+                begin_pagina()
+                y = h - 62 * mm
+            c.drawString(links, y, deel)
+            y -= 5 * mm
+    c.save()
+
+    buf.seek(0)
+    schrijver = PdfWriter()
+    for inhoud in PdfReader(buf).pages:
+        if bp:
+            schrijver.add_page(PdfReader(str(bp)).pages[0])
+            schrijver.pages[-1].merge_page(inhoud)
+        else:
+            schrijver.add_page(inhoud)
+    with open(doel, "wb") as f:
+        schrijver.write(f)
+
+
 # ---------------------------------------------------------------- register van eigen facturen
 
 FACTUREN_PAD = BASE / "facturen.json"
@@ -706,7 +829,7 @@ class App(tk.Tk):
         if self._logo:
             tk.Label(kop, image=self._logo, bg=KLEUR["mist"]).pack()
         tekstlabel(kop, "Factuurtool", 20, "bold", "ink", "mist").pack(pady=(14, 0))
-        tekstlabel(kop, "Intramed-facturen voorzien van logo, of eigen facturen maken",
+        tekstlabel(kop, "Facturen en brieven op het briefpapier van de praktijk",
                    10, "normal", "grijs", "mist").pack(pady=(4, 0))
 
         kaart = tk.Frame(self, bg=KLEUR["wit"], highlightthickness=1, highlightbackground=KLEUR["lijn"])
@@ -714,9 +837,10 @@ class App(tk.Tk):
         knop(kaart, "Intramed-factuur(en) voorzien van logo", self.logo_op_pdf, True).pack(
             padx=24, pady=(24, 10), fill="x")
         knop(kaart, "Intramed-PDF omzetten naar factuur", self.intramed_omzetten, True).pack(
-            padx=24, pady=10, fill="x")
-        knop(kaart, "Nieuwe factuur maken", self.nieuwe_factuur, True).pack(padx=24, pady=10, fill="x")
-        knop(kaart, "Facturen en betalingen", self.facturen_tonen, False).pack(padx=24, pady=10, fill="x")
+            padx=24, pady=6, fill="x")
+        knop(kaart, "Nieuwe factuur maken", self.nieuwe_factuur, True).pack(padx=24, pady=6, fill="x")
+        knop(kaart, "Nieuwe brief maken", self.nieuwe_brief, True).pack(padx=24, pady=6, fill="x")
+        knop(kaart, "Facturen en betalingen", self.facturen_tonen, False).pack(padx=24, pady=6, fill="x")
         knop(kaart, "Instellingen", self.instellingen, False).pack(padx=24, pady=(10, 24), fill="x")
 
         tekstlabel(self, "Fysiotherapie Rozengracht24 - Harlingen", 9, "normal", "grijs", "mist").pack(
@@ -827,6 +951,9 @@ class App(tk.Tk):
     def nieuwe_factuur(self):
         NieuweFactuur(self)
 
+    def nieuwe_brief(self):
+        NieuweBrief(self)
+
     def facturen_tonen(self):
         FacturenVenster(self)
 
@@ -862,46 +989,45 @@ class InstellingenVenster(tk.Toplevel):
         inhoud.pack(padx=24, pady=24)
 
         self.velden = {}
-        rij = 0
-        tekstlabel(inhoud, "Bedrijfsgegevens", 11, "bold", "ink").grid(row=rij, column=0, columnspan=2, sticky="w", pady=(0, 6))
-        rij += 1
-        for label, sleutel in self.BEDRIJF_VELDEN:
-            tekstlabel(inhoud, label).grid(row=rij, column=0, sticky="w", pady=3, padx=(0, 12))
-            e = invoerveld(inhoud, 44)
-            e.insert(0, str(cfg["bedrijf"].get(sleutel, "")))
-            e.grid(row=rij, column=1, sticky="w", pady=3)
-            self.velden[("bedrijf", sleutel)] = e
-            rij += 1
 
-        tekstlabel(inhoud, "Facturen en logo", 11, "bold", "ink").grid(row=rij, column=0, columnspan=2, sticky="w", pady=(18, 6))
-        rij += 1
+        def kolom(nr, titel):
+            f = tk.Frame(inhoud, bg=KLEUR["wit"])
+            f.grid(row=0, column=nr, sticky="n", padx=(0 if nr == 0 else 28, 0))
+            tekstlabel(f, titel, 11, "bold", "ink").grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 6))
+            return f
+
+        def veld(f, rij, label, sleutel, waarde):
+            tekstlabel(f, label).grid(row=rij, column=0, sticky="w", pady=3, padx=(0, 12))
+            e = invoerveld(f, 28)
+            e.insert(0, str(waarde))
+            e.grid(row=rij, column=1, sticky="w", pady=3)
+            self.velden[sleutel] = e
+
+        links = kolom(0, "Bedrijfsgegevens")
+        for rij, (label, sleutel) in enumerate(self.BEDRIJF_VELDEN, start=1):
+            veld(links, rij, label, ("bedrijf", sleutel), cfg["bedrijf"].get(sleutel, ""))
+
+        rechts = kolom(1, "Facturen, brieven en logo")
+        rij = 1
         for label, sleutel in self.OVERIGE_VELDEN:
-            tekstlabel(inhoud, label).grid(row=rij, column=0, sticky="w", pady=3, padx=(0, 12))
-            e = invoerveld(inhoud, 44)
-            e.insert(0, str(cfg.get(sleutel, "")))
-            e.grid(row=rij, column=1, sticky="w", pady=3)
-            self.velden[("", sleutel)] = e
+            veld(rechts, rij, label, ("", sleutel), cfg.get(sleutel, ""))
+            rij += 1
+        for label, sleutel, standaard in (("Map voor facturen", "factuurmap", "facturen"),
+                                          ("Map voor brieven", "briefmap", "brieven")):
+            veld(rechts, rij, label, ("", sleutel), cfg.get(sleutel, ""))
+            knop(rechts, "Kies map...", lambda s=sleutel: self.kies_map(s), False).grid(
+                row=rij, column=2, padx=(8, 0), pady=2)
+            rij += 1
+            tekstlabel(rechts, f"Leeg = map '{standaard}' naast het programma, per jaar een eigen map",
+                       9, "normal", "grijs").grid(row=rij, column=1, columnspan=2, sticky="w")
             rij += 1
 
-        tekstlabel(inhoud, "Map voor opgeslagen facturen").grid(row=rij, column=0, sticky="w", pady=3, padx=(0, 12))
-        mapframe = tk.Frame(inhoud, bg=KLEUR["wit"])
-        mapframe.grid(row=rij, column=1, sticky="w", pady=3)
-        e = invoerveld(mapframe, 36)
-        e.insert(0, str(cfg.get("factuurmap", "")))
-        e.pack(side="left")
-        self.velden[("", "factuurmap")] = e
-        knop(mapframe, "Kies map...", self.kies_map, False).pack(side="left", padx=(8, 0))
-        rij += 1
-        tekstlabel(inhoud, "Per jaar komt er een eigen map in. Leeg laten = map 'facturen' naast het programma", 9, "normal", "grijs").grid(
-            row=rij, column=1, sticky="w", pady=(0, 3))
-        rij += 1
+        knop(inhoud, "Opslaan", self.opslaan, True).grid(row=1, column=0, columnspan=2, sticky="we", pady=(22, 0))
 
-        knop(inhoud, "Opslaan", self.opslaan, True).grid(row=rij, column=0, columnspan=2, sticky="we", pady=(22, 0))
-
-    def kies_map(self):
-        gekozen = filedialog.askdirectory(parent=self, title="Kies de map voor opgeslagen facturen")
+    def kies_map(self, sleutel):
+        gekozen = filedialog.askdirectory(parent=self, title="Kies een map")
         if gekozen:
-            e = self.velden[("", "factuurmap")]
+            e = self.velden[("", sleutel)]
             e.delete(0, "end")
             e.insert(0, gekozen)
 
@@ -1131,6 +1257,185 @@ class NieuweFactuur(tk.Toplevel):
             sla_config_op(cfg)
         messagebox.showinfo("Klaar", f"Factuur opgeslagen:\n{doel}", parent=self)
         self.destroy()
+
+
+class NieuweBrief(tk.Toplevel):
+    def __init__(self, master):
+        super().__init__(master)
+        self.title("Nieuwe brief - Factuurtool")
+        self.configure(bg=KLEUR["mist"])
+        self.sjablonen = laad_sjablonen()
+        self.invoer = {}
+        self._opgebouwd = ""  # laatst automatisch gezette tekst, om eigen wijzigingen te herkennen
+
+        kaart = tk.Frame(self, bg=KLEUR["wit"], highlightthickness=1, highlightbackground=KLEUR["lijn"])
+        kaart.pack(padx=20, pady=20, fill="both", expand=True)
+        links = tk.Frame(kaart, bg=KLEUR["wit"])
+        links.pack(side="left", fill="y", padx=(20, 10), pady=16)
+        rechts = tk.Frame(kaart, bg=KLEUR["wit"])
+        rechts.pack(side="left", fill="both", expand=True, padx=(10, 20), pady=16)
+
+        tekstlabel(links, "Sjabloon", 10, "bold", "ink").pack(anchor="w")
+        self.keuze = ttk.Combobox(links, state="readonly", width=34)
+        self.keuze.pack(anchor="w", pady=(2, 8))
+        self.keuze.bind("<<ComboboxSelected>>", lambda _e: self.kies_sjabloon())
+
+        tekstlabel(links, "Aan (naam en adres)").pack(anchor="w")
+        self.aan = self._tekstvak(links, 36, 3)
+        self.aan.pack(anchor="w", pady=(2, 6))
+        self.datum = self._regel(links, "Datum (dd-mm-jjjj)")
+        self.datum.insert(0, datetime.now().strftime("%d-%m-%Y"))
+        self.onderwerp = self._regel(links, "Onderwerp")
+        self.ondertekenaar = self._regel(links, "Ondertekenaar")
+
+        self.velden_kader = tk.Frame(links, bg=KLEUR["wit"])
+        self.velden_kader.pack(anchor="w", fill="x")
+
+        tekstlabel(rechts, "Tekst van de brief (hier kun je alles aanpassen)", 10, "bold", "ink").pack(anchor="w")
+        self.tekst = self._tekstvak(rechts, 72, 22)
+        self.tekst.pack(fill="both", expand=True, pady=(2, 10))
+        knoppen = tk.Frame(rechts, bg=KLEUR["wit"])
+        knoppen.pack(fill="x")
+        knop(knoppen, "Brief opslaan als PDF", self.opslaan, True).pack(side="left", padx=(0, 8))
+        knop(knoppen, "Bewaar als sjabloon", self.bewaar_sjabloon, False).pack(side="left", padx=(0, 8))
+        knop(knoppen, "Verwijder sjabloon", self.verwijder_sjabloon, False).pack(side="left")
+
+        self._ververs_keuze(next(iter(self.sjablonen), ""))
+        self._bewaard = self.tekst.get("1.0", "end-1c")
+        self.protocol("WM_DELETE_WINDOW", self.sluiten)
+
+    def sluiten(self):
+        tekst = self.tekst.get("1.0", "end-1c")
+        if tekst not in (self._bewaard, self._opgebouwd) and not messagebox.askyesno(
+                "Sluiten", "De brief is nog niet opgeslagen. Toch sluiten?", parent=self):
+            return
+        self.destroy()
+
+    def _tekstvak(self, parent, breedte, hoogte):
+        return tk.Text(parent, width=breedte, height=hoogte, wrap="word", undo=True, font=(LETTER, 10),
+                       relief="flat", bd=0, padx=4, pady=2, fg=KLEUR["tekst"], highlightthickness=1,
+                       highlightbackground=KLEUR["sand"], highlightcolor=KLEUR["cyan"])
+
+    def _regel(self, parent, label):
+        tekstlabel(parent, label).pack(anchor="w")
+        e = invoerveld(parent, 36)
+        e.pack(anchor="w", pady=(2, 6))
+        return e
+
+    def _ververs_keuze(self, naam):
+        self.keuze.config(values=list(self.sjablonen))
+        self.keuze.set(naam)
+        if naam:
+            self.kies_sjabloon()
+
+    def _zet_tekst(self, tekst):
+        self.tekst.delete("1.0", "end")
+        self.tekst.insert("1.0", tekst)
+        self._opgebouwd = self.tekst.get("1.0", "end-1c")
+
+    def _zelf_gewijzigd(self):
+        return self.tekst.get("1.0", "end-1c") != self._opgebouwd
+
+    def kies_sjabloon(self):
+        if self._zelf_gewijzigd() and not messagebox.askyesno(
+                "Tekst vervangen", "Je hebt de tekst aangepast. Vervangen door het sjabloon?", parent=self):
+            return
+        sjabloon = self.sjablonen[self.keuze.get()]
+        self.onderwerp.delete(0, "end")
+        self.onderwerp.insert(0, sjabloon.get("onderwerp", ""))
+        for w in self.velden_kader.winfo_children():
+            w.destroy()
+        self.invoer = {}
+        velden = invulvelden(sjabloon["tekst"])
+        if velden:
+            tekstlabel(self.velden_kader, "Invullen", 10, "bold", "ink").grid(row=0, column=0, sticky="w", pady=(6, 2))
+        for rij, naam in enumerate(velden, start=1):
+            tekstlabel(self.velden_kader, naam).grid(row=rij, column=0, sticky="w", padx=(0, 6))
+            e = invoerveld(self.velden_kader, 22)
+            e.grid(row=rij, column=1, sticky="we", pady=1)
+            self.invoer[naam] = e
+        if velden:
+            knop(self.velden_kader, "Zet in de brief", self.opbouwen, False).grid(
+                row=len(velden) + 1, column=0, columnspan=2, sticky="we", pady=(6, 0))
+        self._zet_tekst(sjabloon["tekst"])
+
+    def opbouwen(self):
+        sjabloon = self.sjablonen[self.keuze.get()]["tekst"]
+        if self._zelf_gewijzigd():
+            # eigen wijzigingen behouden: alleen de nog openstaande invulvelden vervangen
+            basis = self.tekst.get("1.0", "end-1c")
+        else:
+            basis = sjabloon
+        nieuw = vul_in(basis, {n: e.get() for n, e in self.invoer.items()})
+        gewijzigd = self._zelf_gewijzigd()
+        self.tekst.delete("1.0", "end")
+        self.tekst.insert("1.0", nieuw)
+        if not gewijzigd:
+            self._opgebouwd = self.tekst.get("1.0", "end-1c")
+
+    def opslaan(self):
+        cfg = laad_config()
+        aan = self.aan.get("1.0", "end-1c").strip()
+        tekst = self.tekst.get("1.0", "end-1c").strip()
+        if not aan or not tekst:
+            messagebox.showerror("Fout", "Vul in ieder geval 'Aan' en de tekst in.", parent=self)
+            return
+        try:
+            datum = datetime.strptime(self.datum.get().strip(), "%d-%m-%Y")
+        except ValueError:
+            messagebox.showerror("Fout", "Datum moet dd-mm-jjjj zijn, bijv. 25-12-2026.", parent=self)
+            return
+        open_velden = invulvelden(tekst + "\n" + self.onderwerp.get())
+        if open_velden:
+            messagebox.showerror("Nog niet ingevuld", "Deze velden staan nog open:\n- " + "\n- ".join(open_velden)
+                                 + "\n\nVul ze in en klik op 'Zet in de brief', of pas de tekst aan.", parent=self)
+            return
+        try:
+            doel = briefpad(cfg, datum, self.onderwerp.get(), aan)
+        except OSError as e:
+            messagebox.showerror("Fout", f"De map voor brieven kan niet worden gebruikt:\n{e}\n\n"
+                                         "Kies een andere map in Instellingen.", parent=self)
+            return
+        if doel.exists() and not messagebox.askyesno(
+                "Bestaat al", f"Deze brief bestaat al:\n{doel.name}\n\nOverschrijven?", parent=self):
+            return
+        try:
+            maak_brief(doel, cfg, {"geadresseerde": aan, "datum": datum, "onderwerp": self.onderwerp.get(),
+                                   "tekst": tekst, "ondertekenaar": self.ondertekenaar.get()})
+        except Exception as e:  # noqa: BLE001
+            messagebox.showerror("Fout", f"Brief kon niet worden gemaakt:\n{e}", parent=self)
+            return
+        self._bewaard = self.tekst.get("1.0", "end-1c")
+        messagebox.showinfo("Klaar", f"Brief opgeslagen:\n{doel}", parent=self)
+        if sys.platform == "win32":
+            os.startfile(doel)  # venster blijft open, zodat je nog iets kunt verbeteren
+
+    def bewaar_sjabloon(self):
+        naam = simpledialog.askstring(
+            "Sjabloon bewaren", "Naam van het sjabloon.\n\nLet op: bewaar geen gegevens van een cliënt in een "
+            "sjabloon.\nZet daarvoor een invulveld tussen blokhaken, bijv. [naam cliënt].",
+            initialvalue=self.keuze.get(), parent=self)
+        if not naam or not naam.strip():
+            return
+        naam = naam.strip()
+        if naam in self.sjablonen and not messagebox.askyesno(
+                "Bestaat al", f"Sjabloon '{naam}' overschrijven met deze tekst?", parent=self):
+            return
+        self.sjablonen = laad_sjablonen()
+        self.sjablonen[naam] = {"onderwerp": self.onderwerp.get().strip(),
+                                "tekst": self.tekst.get("1.0", "end-1c")}
+        schrijf_json(SJABLONEN_PAD, self.sjablonen)
+        self._opgebouwd = self.tekst.get("1.0", "end-1c")
+        self._ververs_keuze(naam)
+
+    def verwijder_sjabloon(self):
+        naam = self.keuze.get()
+        if not naam or not messagebox.askyesno("Verwijderen", f"Sjabloon '{naam}' verwijderen?", parent=self):
+            return
+        self.sjablonen = laad_sjablonen()
+        self.sjablonen.pop(naam, None)
+        schrijf_json(SJABLONEN_PAD, self.sjablonen)
+        self._ververs_keuze(next(iter(self.sjablonen), ""))
 
 
 if __name__ == "__main__":
